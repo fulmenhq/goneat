@@ -1,40 +1,25 @@
-# Goneat v0.6.9 — Go and Scanner Updates
+# Goneat v0.6.10 — Release Identity and Dependency Updates
 
-**Release Date**: 2026-11-20
+**Release Date**: 2026-12-03
 **Status**: Stable
 
 ## What Changed
 
-- **Go 1.26.11** is the module minimum, repository toolchain minimum, CI pin and release build reference. Foundation tool defaults recommend 1.26.11 and retain their generic Go 1.21.0 minimum.
-- **Syft 1.57.1 and Grype 0.121.3** are the minimum and recommended SBOM tool versions in both repository configuration and embedded defaults.
-- **gosec 2.30.0** is the recommended version and cloud bootstrap pin. The interim unreleased Go 1.27 workaround is retired. The minimum gosec version remains 2.18.0.
-- **CI runner images** use digest-pinned fulmen-toolbox v0.5.15 references.
-- **Crucible v0.5.0** is the vendored SSOT version for `config/crucible-go`, `docs/crucible-go`, `schemas/crucible-go` and the embedded copies, replacing v0.4.5.
-
-## Fixed
-
-- The vendored Crucible schema `schemas/crucible-go/config/standards/v1.0.0/adr-lifecycle-status.json` is now a valid Draft 2020-12 schema. Its status descriptions and sort order moved from `/definitions` to `/x-adr-metadata`. Readers of the raw schema must use the new pointers.
+- **canonprims v0.1.5.** The upstream standalone binary is now named `canonprims`. goneat's `canon` subcommand and its output are unchanged.
+- **CI runner images** use digest-pinned fulmen-toolbox v0.5.16 references.
+- **Release public identity** follows [3leaps/crucible PDR-0008](https://github.com/3leaps/crucible/blob/main/docs/decisions/PDR-0008-release-public-identity-in-tree.md). The committed minisign pin is `docs/security/goneat-minisign.pub`. `keys/expected-fingerprints.ndjson` and `config/release/tagger-identity.txt` are committed beside the existing pins. decernor derives and verifies the fingerprint anchors. The tag workflow checks each tag against the pin committed in the tagged commit, in a read-only job, before the build.
+- **Published asset names are unchanged.** The release keys are still published as `fulmenhq-release-signing-key.asc` and `fulmenhq-release-minisign.pub`, and each is byte-identical to the file committed at the tag.
 
 ## Security
 
-The selected module graph requires `github.com/klauspost/compress v1.20.2`, the fixed version for [GO-2026-6865 / GHSA-fpmh-frq8-7rj8](https://github.com/klauspost/compress/security/advisories/GHSA-fpmh-frq8-7rj8). The requirement floor is recorded in [PDR-0001](https://github.com/fulmenhq/goneat/blob/v0.6.9/docs/architecture/decisions/pdr-0001-go-module-requirement-floors.md).
+The selected module graph requires `go.opentelemetry.io/otel`, `otel/sdk`, `otel/trace` and `otel/metric` v1.47.0, the fixed version for GO-2026-6975 and GHSA-q7gw-24fr-5p69. These modules arrive through the embedded policy engine; neither advisory is reachable from goneat code.
 
-The existing GO-2026-5932 not-imported exception is unchanged. It covers `golang.org/x/crypto/openpgp`; goneat uses the ProtonMail fork and does not import that package. No vulnerability suppression is added in this release.
-
-## Known Issues
-
-- A Go registry lookup can report `age_unknown` for `github.com/ProtonMail/go-crypto`. That flag means publication age has not been verified by the analyzer; a fallback age is not verified release metadata.
+The existing GO-2026-5932 not-imported exception is unchanged. No vulnerability suppression is added in this release.
 
 ## Upgrading
 
-Building from source or with `go install` requires **Go 1.26.11 or later**. Use `GOTOOLCHAIN=go1.26.11` for release builds and tests. Go 1.27 changes Unicode behavior and remains outside the qualified release toolchain.
+No user action is required. Building from source or with `go install` still requires **Go 1.26.11 or later**.
 
-Update the SBOM tools to meet the new minimums:
+Maintainers who build releases from a clone: release targets take the checker from `GONEAT_DECERNOR_BIN` (absolute path, decernor 0.1.8 or newer) and the tag from `GONEAT_RELEASE_TAG`. `GONEAT_MINISIGN_PUB`, `GONEAT_RELEASE_TRUST`, `GONEAT_RELEASE_PIN_REF` and `make release-export-minisign-key` are removed.
 
-```bash
-goneat doctor tools --scope sbom --upgrade --yes
-```
-
-gosec 2.30.0 supports Go 1.27 package data; that analyzer support does not change goneat's release compiler reference. See [Go toolchain guidance](https://github.com/fulmenhq/goneat/blob/v0.6.9/docs/user-guide/toolchains/go.md).
-
-v0.6.9 release archives are Darwin ARM64, Linux amd64, Linux ARM64, Windows amd64, and Windows ARM64. Darwin amd64 downloads end at v0.6.1. Verify downloads as described in the [v0.6.4 notes](https://github.com/fulmenhq/goneat/blob/v0.6.9/docs/releases/v0.6.4.md#verifying-this-release), using `RELEASE_VERSION="v0.6.9"`.
+v0.6.10 release archives are Darwin ARM64, Linux amd64, Linux ARM64, Windows amd64, and Windows ARM64. Darwin amd64 downloads end at v0.6.1. Verify downloads as described in [Verifying a release](https://github.com/fulmenhq/goneat/blob/v0.6.10/docs/security/README.md#verifying-a-release), with `GONEAT_RELEASE_TAG=v0.6.10`.
