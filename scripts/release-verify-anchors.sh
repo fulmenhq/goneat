@@ -14,8 +14,9 @@
 #            named as TAG and resolving to COMMIT; any other commit carrying it
 #            is refused. decernor derives the records from the committed
 #            exports and verifies the committed text anchors.
-# Both carry docs/security/release-signing-keys.asc. Commits before v0.6.4
-# carry no pin and are refused.
+# Both carry docs/security/release-signing-keys.asc: one primary and exactly one
+# signing subkey (tags v0.6.4 through v0.6.10 may also carry an encryption-only
+# subkey). Commits before v0.6.4 carry no pin and are refused.
 #
 # Usage: release-verify-anchors.sh COMMIT OUTPUT_DIR [TAG]
 #   TAG is the release tag COMMIT is verified for; only a legacy-layout tag
@@ -78,12 +79,34 @@ fi
 committed docs/security/release-signing-keys.asc "$out/pin.asc"
 committed keys/expected-fingerprints.txt "$out/anchors.txt"
 
+scratch="$(mktemp -d)"
+trap 'rm -rf "$scratch"' EXIT
+
+# The OpenPGP pin is one primary and exactly one subkey, which can sign.
+# The tags in extra_subkey_tags shipped an export that also carried the
+# primary's encryption subkey; for those tags only, named as TAG and resolving
+# to COMMIT, encryption-only subkeys beside the one signing subkey are accepted.
+extra_subkey_tags="${legacy_tags}v0.6.10 "
+mkdir -m 700 "$scratch/gnupg"
+listing="$(gpg --homedir "$scratch/gnupg" --batch --with-colons --show-keys "$out/pin.asc" 2>/dev/null)" ||
+	die "committed docs/security/release-signing-keys.asc is not a readable public export in $commit"
+[[ "$(awk -F: '$1=="pub"' <<<"$listing" | wc -l | tr -d ' ')" == 1 ]] ||
+	die "OpenPGP pin in $commit must hold exactly one primary"
+signing_subkeys="$(awk -F: '$1=="sub" && $12 ~ /s/' <<<"$listing" | wc -l | tr -d ' ')"
+other_subkeys="$(awk -F: '$1=="sub" && $12 !~ /s/' <<<"$listing" | wc -l | tr -d ' ')"
+[[ "$signing_subkeys" == 1 ]] || die "OpenPGP pin in $commit must hold exactly one signing subkey"
+if [[ "$other_subkeys" != 0 ]]; then
+	[[ -n "$tag" && "$extra_subkey_tags" == *" $tag "* &&
+		"$(git rev-parse -q --verify "refs/tags/${tag}^{commit}")" == "$commit" ]] ||
+		die "OpenPGP pin in $commit must hold exactly one subkey, the signing subkey (only tags v0.6.4 through v0.6.10 may carry an encryption subkey)"
+	[[ -z "$(awk -F: '$1=="sub" && $12 !~ /s/ && $12 != "e"' <<<"$listing")" ]] ||
+		die "OpenPGP pin in $commit carries a subkey that is neither the signing subkey nor encryption-only"
+fi
+
 if [[ "$layout" == legacy ]]; then
 	# The legacy layout committed text anchors only. decernor derives the
 	# records from the committed exports; validation below then requires the
 	# committed text anchors to name exactly those values.
-	scratch="$(mktemp -d)"
-	trap 'rm -rf "$scratch"' EXIT
 	"$RELEASE_DECERNOR_BIN" fingerprint "$out/pin.asc" --class public --kind gpg --fail-on-empty \
 		--format ndjson --path-mode none --gpg-role primary >"$scratch/gpg.ndjson"
 	"$RELEASE_DECERNOR_BIN" fingerprint "$out/minisign.pub" --class public --kind minisign --fail-on-empty \

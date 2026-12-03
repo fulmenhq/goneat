@@ -79,6 +79,11 @@ reported, not compared. Only those six tags may use that layout; a later
 tag on a commit that still carries it is refused. Tags up to and including
 `v0.6.3` carry no committed pin and are refused; see [release signing](release-signing.md#release-key-pin).
 
+The OpenPGP export committed at tags `v0.6.4` through `v0.6.10` also carries
+the primary's encryption subkey. Verification accepts that encryption-only
+subkey for those seven tags, named and resolving to their commits; every other
+commit must hold the primary and exactly one signing subkey.
+
 The tag workflow verifies the committed pins against their anchors and the tag
 signature against the pinned subkey, with the digest-pinned checker, in a
 read-only job that the release job depends on. The release job creates a draft
