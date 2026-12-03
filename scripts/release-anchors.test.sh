@@ -91,7 +91,7 @@ expect_fail_with 'only tags v0.6.4 through v0.6.9' verify_at "$legacy" v0.6.10
 git -C "$repo" tag v0.6.8 "$good"
 expect_fail_with 'does not resolve to' verify_at "$legacy" v0.6.8
 git -C "$repo" tag v0.6.9 "$legacy"
-verify_at "$legacy" v0.6.9 | grep -q 'legacy layout'
+grep -q 'legacy layout' < <(verify_at "$legacy" v0.6.9)
 cp "$repo/docs/security/release-minisign.pub" "$repo/docs/security/goneat-minisign.pub"
 fixture_commit "$repo" both-pins
 expect_fail_with 'carries both' verify_at HEAD
@@ -112,6 +112,46 @@ git -C "$repo" rm -q config/release/tagger-identity.txt
 fixture_commit "$repo" no-tagger
 expect_fail_with 'tagger-identity.txt required' verify_at HEAD
 echo '[ok] layout controls passed (legacy verifies only for v0.6.4..v0.6.9; both, neither, missing records or tagger refused)'
+
+# The OpenPGP pin is one primary and exactly one signing subkey. An extra
+# encryption-only subkey is accepted only for the tags that shipped one
+# (v0.6.4..v0.6.10), named and resolving to the commit.
+git -C "$repo" reset -q --hard "$good"
+gpg_listing() { gpg --homedir "$fixture_dir/gpg" --batch --with-colons --with-subkey-fingerprint --list-keys 2>/dev/null; }
+primary="$(gpg_listing | awk -F: '$1=="fpr" {print $10; exit}')"
+gpg --homedir "$fixture_dir/gpg" --batch --pinentry-mode loopback --passphrase '' \
+	--quick-add-key "$primary" cv25519 encr 1d >/dev/null 2>&1
+enc="$(gpg_listing | awk -F: '$1=="sub" {s=1; cap=$12; next} s && $1=="fpr" {if (cap ~ /e/) print $10; s=0}')"
+other_signing="$(gpg_listing | awk -F: -v used="$subkey" '$1=="sub" {s=1; cap=$12; next} s && $1=="fpr" {if (cap ~ /s/ && $10 != used) print $10; s=0}')"
+[[ -n "$enc" && -n "$other_signing" ]]
+gpg --homedir "$fixture_dir/gpg" --batch --armor --export-options export-minimal --export "$subkey!" "$enc!" \
+	>"$repo/docs/security/release-signing-keys.asc"
+fixture_commit "$repo" encryption-subkey
+with_enc="$(git -C "$repo" rev-parse HEAD)"
+expect_fail_with 'exactly one subkey, the signing subkey' verify_at "$with_enc"
+git -C "$repo" tag -f v0.6.10 "$with_enc" >/dev/null
+grep -q 'current layout' < <(verify_at "$with_enc" v0.6.10)
+git -C "$repo" tag v0.6.11 "$with_enc"
+expect_fail_with 'exactly one subkey, the signing subkey' verify_at "$with_enc" v0.6.11
+git -C "$repo" tag -f v0.6.10 "$good" >/dev/null
+expect_fail_with 'exactly one subkey, the signing subkey' verify_at "$with_enc" v0.6.10
+gpg --homedir "$fixture_dir/gpg" --batch --armor --export-options export-minimal --export "$subkey!" "$other_signing!" \
+	>"$repo/docs/security/release-signing-keys.asc"
+fixture_commit "$repo" two-signing-subkeys
+git -C "$repo" tag -f v0.6.10 HEAD >/dev/null
+expect_fail_with 'exactly one signing subkey' verify_at HEAD v0.6.10
+# Even at an excepted tag, the extra subkey must be encryption-only.
+gpg --homedir "$fixture_dir/gpg" --batch --pinentry-mode loopback --passphrase '' \
+	--quick-add-key "$primary" ed25519 auth 1d >/dev/null 2>&1
+auth="$(gpg_listing | awk -F: '$1=="sub" {s=1; cap=$12; next} s && $1=="fpr" {if (cap == "a") print $10; s=0}')"
+[[ -n "$auth" ]]
+gpg --homedir "$fixture_dir/gpg" --batch --armor --export-options export-minimal --export "$subkey!" "$auth!" \
+	>"$repo/docs/security/release-signing-keys.asc"
+fixture_commit "$repo" authentication-subkey
+git -C "$repo" tag -f v0.6.10 HEAD >/dev/null
+expect_fail_with 'neither the signing subkey nor encryption-only' verify_at HEAD v0.6.10
+git -C "$repo" reset -q --hard "$good"
+echo '[ok] pin subkey controls passed (one signing subkey; encryption subkey only for v0.6.4..v0.6.10 tags)'
 
 # A missing committed export fails before any write.
 git -C "$repo" reset -q --hard "$good"

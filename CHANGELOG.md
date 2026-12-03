@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **Release key pin**: `docs/security/release-signing-keys.asc` holds the primary and the signing subkey only; the encryption subkey is removed. Primary and signing subkey are unchanged, so the fingerprint anchors are unchanged. Pin verification requires exactly one signing subkey and no other subkey, except at tags v0.6.4 through v0.6.10, whose exports also carry the encryption subkey.
+
 ## [v0.6.10] - 2026-12-03
 
 ### Changed
