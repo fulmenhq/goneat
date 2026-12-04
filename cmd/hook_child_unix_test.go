@@ -6,7 +6,9 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -17,6 +19,28 @@ import (
 	"github.com/fulmenhq/goneat/internal/assess"
 	"github.com/spf13/cobra"
 )
+
+// processGone reports whether pid has exited. A killed process whose new
+// parent does not reap it stays a zombie; that counts as gone. CI containers
+// run a non-reaping PID 1 (tail -f /dev/null), so orphaned grandchildren end
+// up as zombies there.
+func processGone(pid int) bool {
+	if syscall.Kill(pid, 0) != nil {
+		return true
+	}
+	if stat, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid)); err == nil {
+		// Field 3, after the parenthesised command name, is the state.
+		if i := bytes.LastIndexByte(stat, ')'); i >= 0 && i+2 < len(stat) {
+			return stat[i+2] == 'Z'
+		}
+		return false
+	}
+	out, err := exec.Command("ps", "-o", "stat=", "-p", strconv.Itoa(pid)).Output()
+	if err != nil {
+		return true
+	}
+	return strings.HasPrefix(strings.TrimSpace(string(out)), "Z")
+}
 
 // fakeGoneat installs a shell script as the hook child executable and
 // captures child output. It returns the script directory.
@@ -123,7 +147,7 @@ wait
 		t.Fatalf("bad grandchild pid %q", raw)
 	}
 	deadline := time.Now().Add(5 * time.Second)
-	for syscall.Kill(pid, 0) == nil {
+	for !processGone(pid) {
 		if time.Now().After(deadline) {
 			_ = syscall.Kill(pid, syscall.SIGKILL)
 			t.Fatalf("grandchild %d survived the timeout", pid)
@@ -183,7 +207,7 @@ while :; do sleep 0.1; done
 		t.Fatalf("bad grandchild pid %q", raw)
 	}
 	deadline := time.Now().Add(5 * time.Second)
-	for syscall.Kill(pid, 0) == nil {
+	for !processGone(pid) {
 		if time.Now().After(deadline) {
 			_ = syscall.Kill(pid, syscall.SIGKILL)
 			t.Fatalf("SIGTERM-ignoring grandchild %d survived escalation", pid)
@@ -239,7 +263,7 @@ hooks:
 		t.Fatalf("bad child pid %q", raw)
 	}
 	deadline := time.Now().Add(5 * time.Second)
-	for syscall.Kill(pid, 0) == nil {
+	for !processGone(pid) {
 		if time.Now().After(deadline) {
 			_ = syscall.Kill(pid, syscall.SIGKILL)
 			t.Fatalf("child %d survived SIGHUP to the hook", pid)
