@@ -301,6 +301,7 @@ Goneat assess supports multiple validation categories:
 - **Purpose:** Code formatting and style consistency
 - **Tools:**
   - Go: gofmt (structural checks) + goneat finalizer normalization
+  - YAML, Markdown and JSON: the same checks as `goneat format --check` (yamlfmt, prettier for Markdown when present, JSON prettify), reported as `yaml-format`, `markdown-format` and `json-format` at medium severity; fix mode rewrites these files as `goneat format` does
   - Python (if `ruff` is present): `ruff format`
   - JS/TS (if `biome` is present): `biome format`
 - **Typical Issues:** Indentation, import organization, whitespace

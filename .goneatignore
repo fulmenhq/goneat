@@ -89,5 +89,13 @@ schemas/crucible-go/
 internal/assets/embedded_config/config/crucible-go/
 internal/assets/embedded_schemas/schemas/crucible-go/
 
+# Vendored upstream JSON Schema metaschemas and SBOM schemas. Kept byte-identical
+# to their upstream sources; do not reformat.
+schemas/meta/**/*.json
+schemas/sbom/*.json
+internal/assets/jsonschema/**/*.json
+internal/assets/embedded_schemas/schemas/meta/**/*.json
+internal/assets/embedded_schemas/schemas/sbom/*.json
+
 # OpenCode integration files
 .plans/PROMPT.md
