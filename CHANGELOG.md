@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **Hooks**: `format` and `dependencies` commands in `.goneat/hooks.yaml` ran hook mode again instead of the command, without end. They now run once as a child goneat process; the manifest timeout or an interrupt stops the child and its process tree (via `github.com/3leaps/sysprims`). Hook mode refuses to run inside a hook command (`GONEAT_HOOK_CHILD`).
+- **Assess**: the `format` category now checks Markdown and JSON files with the same formatter checks as `goneat format --check`, as it already did for YAML, and reports drift as `markdown-format` / `json-format` at medium severity. Invalid JSON is reported as `json-syntax`. With `--fix` (`--mode fix`), assess also rewrites Markdown and JSON files as `goneat format` does.
+
 ### Changed
 
 - **Release key pin**: `docs/security/release-signing-keys.asc` holds the primary and the signing subkey only; the encryption subkey is removed. Primary and signing subkey are unchanged, so the fingerprint anchors are unchanged. Pin verification requires exactly one signing subkey and no other subkey, except at tags v0.6.4 through v0.6.10, whose exports also carry the encryption subkey.

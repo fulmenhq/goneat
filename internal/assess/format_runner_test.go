@@ -5,9 +5,11 @@ package assess
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sort"
 	"strings"
 	"testing"
 
@@ -199,5 +201,176 @@ func TestFormatRunner_CheckMode_ReportsYAMLSyntaxIssues(t *testing.T) {
 
 	if !foundSyntaxIssue {
 		t.Fatalf("Expected YAML syntax issue for %s, got %+v", testFile, result.Issues)
+	}
+}
+
+func TestFormatRunner_CheckMode_DetectsMarkdownTableDrift(t *testing.T) {
+	if _, err := exec.LookPath("prettier"); err != nil {
+		t.Skip("prettier not available")
+	}
+
+	tmpDir := t.TempDir()
+	testFile := filepath.Join(tmpDir, "t.md")
+	original := "# T\n\n| a | b |\n|--|--|\n| long cell here | x |\n"
+	if err := os.WriteFile(testFile, []byte(original), 0o644); err != nil {
+		t.Fatalf("Failed to create test file: %v", err)
+	}
+
+	runner := NewFormatAssessmentRunner()
+	result, err := runner.Assess(context.Background(), tmpDir, AssessmentConfig{
+		Mode:         AssessmentModeCheck,
+		IncludeFiles: []string{filepath.Base(testFile)},
+	})
+	if err != nil {
+		t.Fatalf("Assessment failed: %v", err)
+	}
+
+	found := false
+	for _, issue := range result.Issues {
+		if issue.File == testFile && issue.SubCategory == "markdown-format" {
+			found = true
+			if issue.Severity != SeverityMedium {
+				t.Fatalf("Expected medium severity, got %s", issue.Severity)
+			}
+		}
+	}
+	if !found {
+		t.Fatalf("Expected markdown-format issue for %s, got %+v", testFile, result.Issues)
+	}
+
+	after, err := os.ReadFile(testFile)
+	if err != nil {
+		t.Fatalf("Failed to read test file: %v", err)
+	}
+	if string(after) != original {
+		t.Fatalf("Check mode must not modify the file, got %q", string(after))
+	}
+}
+
+func TestFormatRunner_FixMode_FormatsMarkdownTable(t *testing.T) {
+	if _, err := exec.LookPath("prettier"); err != nil {
+		t.Skip("prettier not available")
+	}
+
+	tmpDir := t.TempDir()
+	testFile := filepath.Join(tmpDir, "t.md")
+	original := "# T\n\n| a | b |\n|--|--|\n| long cell here | x |\n"
+	if err := os.WriteFile(testFile, []byte(original), 0o644); err != nil {
+		t.Fatalf("Failed to create test file: %v", err)
+	}
+
+	runner := NewFormatAssessmentRunner()
+	if _, err := runner.Assess(context.Background(), tmpDir, AssessmentConfig{
+		Mode:         AssessmentModeFix,
+		IncludeFiles: []string{filepath.Base(testFile)},
+	}); err != nil {
+		t.Fatalf("Fix assessment failed: %v", err)
+	}
+
+	updated, err := os.ReadFile(testFile)
+	if err != nil {
+		t.Fatalf("Failed to read updated file: %v", err)
+	}
+	if !strings.Contains(string(updated), "| long cell here | x   |") {
+		t.Fatalf("Expected fix mode to align the table, got %q", string(updated))
+	}
+
+	checkResult, err := runner.Assess(context.Background(), tmpDir, AssessmentConfig{
+		Mode:         AssessmentModeCheck,
+		IncludeFiles: []string{filepath.Base(testFile)},
+	})
+	if err != nil {
+		t.Fatalf("Check assessment failed after fix: %v", err)
+	}
+	for _, issue := range checkResult.Issues {
+		if issue.File == testFile {
+			t.Fatalf("Expected no issue after fix, got %+v", issue)
+		}
+	}
+}
+
+func TestFormatRunner_CheckMode_DetectsJSONDrift(t *testing.T) {
+	tmpDir := t.TempDir()
+	testFile := filepath.Join(tmpDir, "data.json")
+	if err := os.WriteFile(testFile, []byte("{\"a\":1,\n\"b\":[1,2]}\n"), 0o644); err != nil {
+		t.Fatalf("Failed to create test file: %v", err)
+	}
+
+	runner := NewFormatAssessmentRunner()
+	result, err := runner.Assess(context.Background(), tmpDir, AssessmentConfig{
+		Mode:         AssessmentModeCheck,
+		IncludeFiles: []string{filepath.Base(testFile)},
+	})
+	if err != nil {
+		t.Fatalf("Assessment failed: %v", err)
+	}
+	for _, issue := range result.Issues {
+		if issue.File == testFile && issue.SubCategory == "json-format" {
+			return
+		}
+	}
+	t.Fatalf("Expected json-format issue for %s, got %+v", testFile, result.Issues)
+}
+
+func TestFormatRunner_CheckMode_ReportsJSONSyntaxAsMedium(t *testing.T) {
+	tmpDir := t.TempDir()
+	testFile := filepath.Join(tmpDir, "broken.json")
+	if err := os.WriteFile(testFile, []byte("{\"a\": [1,\n"), 0o644); err != nil {
+		t.Fatalf("Failed to create test file: %v", err)
+	}
+
+	runner := NewFormatAssessmentRunner()
+	result, err := runner.Assess(context.Background(), tmpDir, AssessmentConfig{
+		Mode:         AssessmentModeCheck,
+		IncludeFiles: []string{filepath.Base(testFile)},
+	})
+	if err != nil {
+		t.Fatalf("Assessment failed: %v", err)
+	}
+	for _, issue := range result.Issues {
+		if issue.File == testFile && issue.SubCategory == "json-syntax" {
+			if issue.Severity != SeverityMedium {
+				t.Fatalf("Expected medium severity, got %s", issue.Severity)
+			}
+			return
+		}
+	}
+	t.Fatalf("Expected json-syntax issue for %s, got %+v", testFile, result.Issues)
+}
+
+func TestFormatRunner_CheckMode_ManyFilesInParallel(t *testing.T) {
+	tmpDir := t.TempDir()
+	var include, want []string
+	for i := 0; i < 24; i++ {
+		name := fmt.Sprintf("f%02d.json", i)
+		content := "{\n  \"a\": 1\n}\n"
+		if i%3 == 0 {
+			content = "{\"a\":1}\n"
+			want = append(want, filepath.Join(tmpDir, name))
+		}
+		if err := os.WriteFile(filepath.Join(tmpDir, name), []byte(content), 0o644); err != nil {
+			t.Fatalf("write %s: %v", name, err)
+		}
+		include = append(include, name)
+	}
+
+	runner := NewFormatAssessmentRunner()
+	result, err := runner.Assess(context.Background(), tmpDir, AssessmentConfig{
+		Mode:         AssessmentModeCheck,
+		IncludeFiles: include,
+	})
+	if err != nil {
+		t.Fatalf("Assessment failed: %v", err)
+	}
+
+	var got []string
+	for _, issue := range result.Issues {
+		if issue.SubCategory == "json-format" {
+			got = append(got, issue.File)
+		}
+	}
+	sort.Strings(got)
+	if strings.Join(got, "\n") != strings.Join(want, "\n") {
+		t.Fatalf("json-format files = %v, want %v", got, want)
 	}
 }

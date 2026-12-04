@@ -11,9 +11,11 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"runtime"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/fulmenhq/goneat/internal/assess"
@@ -674,6 +676,9 @@ func printSchemaSummary(report *assess.AssessmentReport) {
 // This is the main entry point for git hook execution via goneat.
 func runHookMode(cmd *cobra.Command, hookType, manifestPath string, config assess.AssessmentConfig, outFormat assess.OutputFormat) error {
 	forceHookReportOnly(&config)
+	if insideHookChild() {
+		return fmt.Errorf("hook mode cannot run inside a hook command (%s is set); remove the nested hook invocation from the hook manifest", hookChildEnv)
+	}
 	logger.Info(fmt.Sprintf("Running hook mode: %s", hookType))
 
 	// Validate hook type
@@ -716,9 +721,16 @@ func runHookMode(cmd *cobra.Command, hookType, manifestPath string, config asses
 	executor.Verbose = assessVerbose
 	executor.InternalHandler = createInternalCommandHandler(cmd, hookType, hookConfig, config, outFormat)
 
-	// Execute all commands
+	// Execute all commands. An interrupt, termination or hang-up cancels the
+	// context, which stops the running command and its process tree. After
+	// the first signal the default handlers are restored, so a second signal
+	// ends goneat at once. SIGKILL cannot be caught: a child of a killed hook
+	// runs on until it exits.
+	ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
+	defer stop()
+	context.AfterFunc(ctx, stop)
 	logger.Info(fmt.Sprintf("Executing %d command(s) for %s hook", len(commands), hookType))
-	if err := executor.ExecuteHookCommands(cmd.Context(), commands); err != nil {
+	if err := executor.ExecuteHookCommands(ctx, commands); err != nil {
 		logger.Error(fmt.Sprintf("Hook %s failed: %v", hookType, err))
 		return err
 	}
@@ -856,12 +868,10 @@ func runInternalAssess(ctx context.Context, cmd *cobra.Command, hookType string,
 	return nil
 }
 
-// runInternalFormat runs the internal format command.
+// runInternalFormat runs `goneat format --check` as a child process.
 // ctx carries the per-command timeout from the hooks manifest.
 func runInternalFormat(ctx context.Context, args []string) error {
-	formatCmd := formatCmd
-	formatCmd.SetArgs(hookCheckOnlyArgs(args))
-	return formatCmd.ExecuteContext(ctx)
+	return runGoneatChild(ctx, append([]string{"format"}, hookCheckOnlyArgs(args)...))
 }
 
 // forceHookReportOnly selects check mode for a git hook.
@@ -908,12 +918,10 @@ func hookReportOnlyDependencyArgs(args []string) []string {
 	return filtered
 }
 
-// runInternalDependencies runs the internal dependencies command.
+// runInternalDependencies runs `goneat dependencies` as a child process.
 // ctx carries the per-command timeout from the hooks manifest.
 func runInternalDependencies(ctx context.Context, args []string) error {
-	depCmd := dependenciesCmd
-	depCmd.SetArgs(args)
-	return depCmd.ExecuteContext(ctx)
+	return runGoneatChild(ctx, append([]string{"dependencies"}, args...))
 }
 
 // runLegacyHookMode runs assessment directly (legacy behavior when no commands in manifest).

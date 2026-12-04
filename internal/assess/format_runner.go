@@ -10,7 +10,9 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
+	"sync"
 	"time"
 
 	projectconfig "github.com/fulmenhq/goneat/pkg/config"
@@ -63,9 +65,11 @@ func (r *FormatAssessmentRunner) Assess(ctx context.Context, target string, conf
 
 	// Extract files from work manifest
 	var supportedFiles []string
+	contentTypes := make(map[string]string, len(manifest.WorkItems))
 	for _, item := range manifest.WorkItems {
 		logger.Debug(fmt.Sprintf("Adding file to supportedFiles: '%s' (ContentType: '%s', ID: '%s')", item.Path, item.ContentType, item.ID))
 		supportedFiles = append(supportedFiles, item.Path)
+		contentTypes[filepath.Clean(item.Path)] = item.ContentType
 	}
 
 	// Apply IncludeFiles scoping if provided: restrict to matching files
@@ -101,15 +105,22 @@ func (r *FormatAssessmentRunner) Assess(ctx context.Context, target string, conf
 	}
 
 	// Language-aware format tools (only when tool present)
-	yamlFiles := filterByExtensions(supportedFiles, []string{".yaml", ".yml"})
 	pyFiles := filterByExtensions(supportedFiles, []string{".py"})
 	jsFiles := filterByExtensions(supportedFiles, []string{".js", ".jsx", ".ts", ".tsx"})
 
-	yamlIssues := r.runYAMLFormatAssessment(ctx, config, yamlFiles)
-	allIssues = append(allIssues, yamlIssues...)
-	yamlFileSet := make(map[string]struct{}, len(yamlFiles))
-	for _, yamlFile := range yamlFiles {
-		yamlFileSet[filepath.Clean(yamlFile)] = struct{}{}
+	// YAML, Markdown and JSON are checked (or, in fix mode, formatted) by the
+	// same processor as `goneat format`, so assess and `format --check` agree.
+	// YAML files skip the normalization checks below (the processor reports
+	// them). Markdown and JSON keep them: their line-level whitespace and EOF
+	// issues feed change-related filtering.
+	processorFiles := filesByContentType(supportedFiles, contentTypes, processorFormatTypes)
+	processorIssues := r.runProcessorFormatAssessment(ctx, config, processorFiles)
+	allIssues = append(allIssues, processorIssues...)
+	yamlFileSet := make(map[string]struct{}, len(processorFiles))
+	for _, f := range processorFiles {
+		if f.contentType == "yaml" {
+			yamlFileSet[filepath.Clean(f.path)] = struct{}{}
+		}
 	}
 
 	ruffFmtIssues, ruffFmtErr := runRuffFormat(target, config, pyFiles)
@@ -283,8 +294,34 @@ func (r *FormatAssessmentRunner) Assess(ctx context.Context, target string, conf
 	}, nil
 }
 
-func (r *FormatAssessmentRunner) runYAMLFormatAssessment(ctx context.Context, assessConfig AssessmentConfig, yamlFiles []string) []Issue {
-	if len(yamlFiles) == 0 {
+// processorFormatTypes maps the content types assess checks through the
+// format processor to their issue label and display name.
+var processorFormatTypes = map[string]struct{ label, name string }{
+	"yaml":     {"yaml", "YAML"},
+	"markdown": {"markdown", "Markdown"},
+	"json":     {"json", "JSON"},
+}
+
+type processorFile struct {
+	path        string
+	contentType string
+}
+
+// filesByContentType returns the files whose planner content type is in types,
+// in input order.
+func filesByContentType(files []string, contentTypes map[string]string, types map[string]struct{ label, name string }) []processorFile {
+	out := make([]processorFile, 0, len(files))
+	for _, f := range files {
+		ct := contentTypes[filepath.Clean(f)]
+		if _, ok := types[ct]; ok {
+			out = append(out, processorFile{path: f, contentType: ct})
+		}
+	}
+	return out
+}
+
+func (r *FormatAssessmentRunner) runProcessorFormatAssessment(ctx context.Context, assessConfig AssessmentConfig, files []processorFile) []Issue {
+	if len(files) == 0 {
 		return nil
 	}
 
@@ -303,77 +340,98 @@ func (r *FormatAssessmentRunner) runYAMLFormatAssessment(ctx context.Context, as
 			EncodingPolicy:             "utf8-only",
 		},
 		IgnoreMissingTools: true,
+		// Same JSON defaults as the `goneat format` flags.
+		JSONIndent:        "  ",
+		JSONIndentCount:   2,
+		JSONSizeWarningMB: 500,
 	})
 
-	issues := make([]Issue, 0, len(yamlFiles))
-	for _, filePath := range yamlFiles {
-		cleanFilePath := filepath.Clean(filePath)
-		if strings.Contains(cleanFilePath, "..") {
-			logger.Warn(fmt.Sprintf("Skipping file with path traversal: %s", cleanFilePath))
-			continue
-		}
-
-		var runErr error
-		item := &work.WorkItem{Path: cleanFilePath, ContentType: "yaml"}
-		switch assessConfig.Mode {
-		case AssessmentModeFix:
-			result := processor.ProcessWorkItem(ctx, item, false, false)
-			if !result.Success {
-				runErr = fmt.Errorf("%s", strings.TrimSpace(result.Error))
+	// Prettier and yamlfmt run one process per file, so check files on a
+	// bounded worker pool (as `goneat format` does) and keep input order.
+	perFile := make([]*Issue, len(files))
+	workers := runtime.GOMAXPROCS(0)
+	if workers > len(files) {
+		workers = len(files)
+	}
+	next := make(chan int)
+	var wg sync.WaitGroup
+	for w := 0; w < workers; w++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := range next {
+				perFile[i] = processorFormatIssue(ctx, processor, files[i], assessConfig.Mode)
 			}
-		default:
-			result := processor.ProcessWorkItem(ctx, item, false, true)
-			if !result.Success {
-				runErr = fmt.Errorf("%s", strings.TrimSpace(result.Error))
-			}
-		}
+		}()
+	}
+	for i := range files {
+		next <- i
+	}
+	close(next)
+	wg.Wait()
 
-		if runErr == nil {
-			continue
+	issues := make([]Issue, 0, len(files))
+	for _, issue := range perFile {
+		if issue != nil {
+			issues = append(issues, *issue)
 		}
+	}
+	return issues
+}
 
-		msg := strings.TrimSpace(runErr.Error())
-		if strings.Contains(msg, "needs formatting") {
-			issues = append(issues, Issue{
-				File:          cleanFilePath,
-				Severity:      SeverityMedium,
-				Message:       "YAML file needs formatting",
-				Category:      CategoryFormat,
-				SubCategory:   "yaml-format",
-				AutoFixable:   true,
-				EstimatedTime: HumanReadableDuration(30 * time.Second),
-			})
-			continue
+// processorFormatIssue checks (or, in fix mode, formats) one file with the
+// format processor and returns its issue, or nil when the file is clean.
+func processorFormatIssue(ctx context.Context, processor *work.FormatProcessor, f processorFile, mode AssessmentMode) *Issue {
+	cleanFilePath := filepath.Clean(f.path)
+	if strings.Contains(cleanFilePath, "..") {
+		logger.Warn(fmt.Sprintf("Skipping file with path traversal: %s", cleanFilePath))
+		return nil
+	}
+	kind := processorFormatTypes[f.contentType]
+
+	item := &work.WorkItem{Path: cleanFilePath, ContentType: f.contentType}
+	// Fix mode formats in place; every other mode checks without writing.
+	result := processor.ProcessWorkItem(ctx, item, false, mode != AssessmentModeFix)
+	if result.Success {
+		return nil
+	}
+	msg := strings.TrimSpace(result.Error)
+
+	switch {
+	case strings.Contains(msg, "needs formatting"):
+		return &Issue{
+			File:          cleanFilePath,
+			Severity:      SeverityMedium,
+			Message:       kind.name + " file needs formatting",
+			Category:      CategoryFormat,
+			SubCategory:   kind.label + "-format",
+			AutoFixable:   true,
+			EstimatedTime: HumanReadableDuration(30 * time.Second),
 		}
-
-		if strings.Contains(msg, "invalid YAML syntax") || strings.Contains(msg, "has invalid YAML syntax") {
-			issues = append(issues, Issue{
-				File:          cleanFilePath,
-				Severity:      SeverityMedium,
-				Message:       msg,
-				Category:      CategoryFormat,
-				SubCategory:   "yaml-syntax",
-				AutoFixable:   false,
-				EstimatedTime: HumanReadableDuration(5 * time.Minute),
-			})
-			continue
+	case f.contentType == "yaml" && strings.Contains(msg, "invalid YAML syntax"),
+		f.contentType == "json" && strings.Contains(msg, "JSON prettification"):
+		return &Issue{
+			File:          cleanFilePath,
+			Severity:      SeverityMedium,
+			Message:       msg,
+			Category:      CategoryFormat,
+			SubCategory:   kind.label + "-syntax",
+			AutoFixable:   false,
+			EstimatedTime: HumanReadableDuration(5 * time.Minute),
 		}
-
-		issues = append(issues, Issue{
+	default:
+		return &Issue{
 			File:          cleanFilePath,
 			Severity:      SeverityHigh,
 			Message:       msg,
 			Category:      CategoryFormat,
-			SubCategory:   "yaml-format-error",
+			SubCategory:   kind.label + "-format-error",
 			AutoFixable:   false,
 			EstimatedTime: HumanReadableDuration(5 * time.Minute),
-		})
+		}
 	}
-
-	return issues
 }
 
-// CanRunInParallel implements AssessmentRunner.CanRunInParallel
 func (r *FormatAssessmentRunner) CanRunInParallel() bool {
 	return true // Format checks can run in parallel on different files
 }

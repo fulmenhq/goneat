@@ -11,6 +11,7 @@ retract (
 
 require (
 	github.com/3leaps/canonprims v0.1.5
+	github.com/3leaps/sysprims v0.5.3
 	github.com/aymerick/raymond v2.0.2+incompatible
 	github.com/beevik/etree v1.8.1
 	github.com/bmatcuk/doublestar/v4 v4.10.3
@@ -28,7 +29,7 @@ require (
 	golang.org/x/mod v0.42.0
 	golang.org/x/net v0.62.0
 	golang.org/x/sync v0.24.0
-	golang.org/x/sys v0.49.0
+	golang.org/x/sys v0.50.0
 	golang.org/x/text v0.43.0
 	gopkg.in/yaml.v3 v3.0.1
 )

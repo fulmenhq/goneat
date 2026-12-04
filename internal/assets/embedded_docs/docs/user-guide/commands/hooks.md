@@ -985,13 +985,13 @@ For commands with equal priority, the original manifest order is preserved (stab
 
 ### Command Types
 
-| Command Type                   | Behavior                                                    |
-| ------------------------------ | ----------------------------------------------------------- |
-| `assess`                       | Runs internal goneat assessment in check mode               |
-| `format`                       | Runs `goneat format --check`                                |
-| `dependencies`                 | Runs the dependencies report without writing an output file |
-| `lint`, `security`, `validate` | Runs internal goneat commands                               |
-| Other (e.g., `make`, `npm`)    | Executed as external shell command                          |
+| Command Type                   | Behavior                                                                        |
+| ------------------------------ | ------------------------------------------------------------------------------- |
+| `assess`                       | Runs internal goneat assessment in check mode                                   |
+| `format`                       | Runs `goneat format --check` as a child process                                 |
+| `dependencies`                 | Runs the dependencies report as a child process, without writing an output file |
+| `lint`, `security`, `validate` | Runs internal goneat commands                                                   |
+| Other (e.g., `make`, `npm`)    | Executed as external shell command                                              |
 
 ### Timeout Enforcement
 
@@ -1004,6 +1004,10 @@ Each command respects its configured timeout:
 ```
 
 Default timeout is 2 minutes if not specified.
+
+`format` and `dependencies` run as a child goneat process in its own process group (a Job Object on Windows). On timeout, or when the hook receives SIGINT, SIGTERM or SIGHUP, goneat stops the whole process tree, including tools the child started, such as prettier. SIGKILL cannot be caught: if goneat itself is killed, a running child continues until it exits. The child's output is printed when it exits.
+
+A hook command cannot start hook mode again. Child processes carry `GONEAT_HOOK_CHILD=1`, and `goneat assess --hook` refuses to run when it is set.
 
 ### Fail-Fast Behavior
 
