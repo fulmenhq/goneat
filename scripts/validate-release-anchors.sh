@@ -43,10 +43,10 @@ if lines != ['gpg ' + g['fingerprint'], 'minisign ' + m['fingerprint']]:
 PY
 verify_out="$(mktemp)"
 trap 'rm -f "$verify_out"' EXIT
-"$RELEASE_DECERNOR_BIN" fingerprint verify --anchors "$txt" --anchors-ndjson "$ndjson" \
-	--gpg "$asc" --minisign "$pub" >"$verify_out" || {
+if ! "$RELEASE_DECERNOR_BIN" fingerprint verify --anchors "$txt" --anchors-ndjson "$ndjson" \
+	--gpg "$asc" --minisign "$pub" >"$verify_out"; then
 	cat "$verify_out" >&2
 	echo 'error: decernor does not verify the public exports against the anchors' >&2
 	exit 1
-}
+fi
 echo '[ok] public exports verify against the committed anchors'

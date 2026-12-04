@@ -1,25 +1,21 @@
-# Goneat v0.6.10 — Release Identity and Dependency Updates
+# Goneat v0.6.11 — shfmt 3.15.0, Hook and Assess Fixes
 
-**Release Date**: 2026-12-03
+**Release Date**: 2026-12-04
 **Status**: Stable
 
 ## What Changed
 
-- **canonprims v0.1.5.** The upstream standalone binary is now named `canonprims`. goneat's `canon` subcommand and its output are unchanged.
-- **CI runner images** use digest-pinned fulmen-toolbox v0.5.16 references.
-- **Release public identity** follows [3leaps/crucible PDR-0008](https://github.com/3leaps/crucible/blob/main/docs/decisions/PDR-0008-release-public-identity-in-tree.md). The committed minisign pin is `docs/security/goneat-minisign.pub`. `keys/expected-fingerprints.ndjson` and `config/release/tagger-identity.txt` are committed beside the existing pins. decernor derives and verifies the fingerprint anchors. The tag workflow checks each tag against the pin committed in the tagged commit, in a read-only job, before the build.
-- **Published asset names are unchanged.** The release keys are still published as `fulmenhq-release-signing-key.asc` and `fulmenhq-release-minisign.pub`, and each is byte-identical to the file committed at the tag.
-
-## Security
-
-The selected module graph requires `go.opentelemetry.io/otel`, `otel/sdk`, `otel/trace` and `otel/metric` v1.47.0, the fixed version for GO-2026-6975 and GHSA-q7gw-24fr-5p69. These modules arrive through the embedded policy engine; neither advisory is reachable from goneat code.
-
-The existing GO-2026-5932 not-imported exception is unchanged. No vulnerability suppression is added in this release.
+- **shfmt 3.15.0 is the recommended version** (was 3.13.1). `goneat doctor tools --install` installs `mvdan.cc/sh/v3/cmd/shfmt@v3.15.0` instead of `@latest`. shfmt 3.15.0 indents continuation lines inside `[[ ... ]]` and brace groups after `||` differently from 3.13.1, and no `.editorconfig` setting reconciles the two, so developer hosts and CI runners should use the same version. A host on an older shfmt gets a `doctor tools` warning, not a failure.
+- **Hook commands run once.** `format` and `dependencies` commands in `.goneat/hooks.yaml` previously re-entered hook mode instead of running the command, without end. They now run once as a child goneat process. The manifest timeout or an interrupt stops the child and its process tree, and hook mode refuses to run inside a hook command (`GONEAT_HOOK_CHILD`).
+- **Assess checks Markdown and JSON.** The `format` category now applies the same checks as `goneat format --check` to Markdown and JSON files, as it already did for YAML. Drift is reported as `markdown-format` / `json-format` at medium severity, and invalid JSON as `json-syntax`. With `--fix` (`--mode fix`), assess also rewrites Markdown and JSON files.
+- **Release key pin** `docs/security/release-signing-keys.asc` holds the primary key and the signing subkey only. The primary key and signing subkey are unchanged, so the fingerprint anchors are unchanged.
 
 ## Upgrading
 
-No user action is required. Building from source or with `go install` still requires **Go 1.26.11 or later**.
+shfmt v3.15.0 was published 2026-12-01, so it is inside the cooling window. With the default policy (7-day minimum age, 3-day grace period), `goneat doctor tools --install` refuses to install it until about 2026-12-05 in repositories without a cooling exception; repositories with a stricter policy wait longer. To install sooner, add a tool-specific `cooling` block with an exception for `shfmt` to the shfmt entry in `.goneat/tools.yaml` (goneat's own `.goneat/tools.yaml` shows the shape), or install it directly with `go install mvdan.cc/sh/v3/cmd/shfmt@v3.15.0`.
 
-Maintainers who build releases from a clone: release targets take the checker from `GONEAT_DECERNOR_BIN` (absolute path, decernor 0.1.8 or newer) and the tag from `GONEAT_RELEASE_TAG`. `GONEAT_MINISIGN_PUB`, `GONEAT_RELEASE_TRUST`, `GONEAT_RELEASE_PIN_REF` and `make release-export-minisign-key` are removed.
+Repositories that set `lint.shell.shfmt.fix: true` in `.goneat/assess.yaml` rewrite scripts during assess. Set it to `false` to have assess report formatting drift instead.
 
-v0.6.10 release archives are Darwin ARM64, Linux amd64, Linux ARM64, Windows amd64, and Windows ARM64. Darwin amd64 downloads end at v0.6.1. Verify downloads as described in [Verifying a release](https://github.com/fulmenhq/goneat/blob/v0.6.10/docs/security/README.md#verifying-a-release), with `GONEAT_RELEASE_TAG=v0.6.10`.
+Building from source or with `go install` still requires **Go 1.26.11 or later**.
+
+v0.6.11 release archives are Darwin ARM64, Linux amd64, Linux ARM64, Windows amd64, and Windows ARM64. Darwin amd64 downloads end at v0.6.1. Verify downloads as described in [Verifying a release](https://github.com/fulmenhq/goneat/blob/v0.6.11/docs/security/README.md#verifying-a-release), with `GONEAT_RELEASE_TAG=v0.6.11`.

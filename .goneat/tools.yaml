@@ -191,7 +191,7 @@ tools:
     description: Shell script formatter
     kind: go
     detect_command: shfmt -version
-    install_package: mvdan.cc/sh/v3/cmd/shfmt@latest
+    install_package: mvdan.cc/sh/v3/cmd/shfmt@v3.15.0
     version_args:
       - -version
     check_args:
@@ -200,7 +200,15 @@ tools:
       all:
         - go-install
     version_scheme: semver
-    recommended_version: "3.13.1"
+    recommended_version: "3.15.0"
+    # Tool-scoped cooling: the exception applies to the shfmt tool only.
+    cooling:
+      enabled: true
+      exceptions:
+        - pattern: "shfmt"
+          reason: "shfmt v3.15.0 (published 2026-12-01) is the recommended formatter version; it changes continuation-line indentation, so runners and developer hosts must move together. Formatter only; module verified by the Go checksum database. Approved 2026-12-04."
+          approved_by: "@3leapsdave"
+          until: "2026-12-08"
   shellcheck:
     name: shellcheck
     description: Shell script analyzer

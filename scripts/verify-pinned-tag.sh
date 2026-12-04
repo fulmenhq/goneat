@@ -64,11 +64,11 @@ primary="$(awk '$1=="gpg" {print $2}' "$work/pins/anchors.txt")"
 signing="$(awk -F: '$1=="sub" {s=1; cap=$12; next} s && $1=="fpr" {if (cap ~ /s/) print $10; s=0}' <<<"$listing")"
 [[ "$signing" =~ ^[0-9A-F]{40}$ ]] || die 'pin must hold exactly one signing subkey'
 
-git -c gpg.format=openpgp -c gpg.program=gpg -c gpg.openpgp.program=gpg \
-	verify-tag --raw "$object" >"$work/status" 2>&1 || {
+if ! git -c gpg.format=openpgp -c gpg.program=gpg -c gpg.openpgp.program=gpg \
+	verify-tag --raw "$object" >"$work/status" 2>&1; then
 	awk '$1=="[GNUPG:]" {print "signature status:", $2}' "$work/status" >&2
 	die "$tag signature is invalid under the pin"
-}
+fi
 awk -v primary="$primary" -v signing="$signing" '
 	$1=="[GNUPG:]" && $2=="VALIDSIG" {valid++; subkey=$3; signer_primary=$NF}
 	$1=="[GNUPG:]" && $2=="GOODSIG" {good++}

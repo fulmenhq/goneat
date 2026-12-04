@@ -63,12 +63,12 @@ for name in expected-fingerprints.txt expected-fingerprints.ndjson; do
 		exit 1
 	}
 done
-"$root/scripts/install-release-anchors.sh" "$scratch/first" "$root/keys" \
+if ! "$root/scripts/install-release-anchors.sh" "$scratch/first" "$root/keys" \
 	"$RELEASE_DECERNOR_BIN" fingerprint verify \
 	--anchors "$root/keys/expected-fingerprints.txt" \
 	--anchors-ndjson "$root/keys/expected-fingerprints.ndjson" \
-	--gpg "$scratch/release-signing-keys.asc" --minisign "$scratch/goneat-minisign.pub" >"$scratch/verify.ndjson" || {
+	--gpg "$scratch/release-signing-keys.asc" --minisign "$scratch/goneat-minisign.pub" >"$scratch/verify.ndjson"; then
 	cat "$scratch/verify.ndjson" >&2
 	exit 1
-}
+fi
 echo "[ok] derived public fingerprint anchors from $commit; review and commit keys/"
