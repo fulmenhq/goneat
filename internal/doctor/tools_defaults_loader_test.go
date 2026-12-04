@@ -96,7 +96,7 @@ func TestRecommendedToolVersionLock(t *testing.T) {
 		"jq":            {recommended: "1.8.2", defaultMinimum: "1.7.0", repositoryMinimum: "1.7.0"},
 		"prettier":      {recommended: "3.9.6", defaultMinimum: "3.0.0", repositoryMinimum: "3.0.0"},
 		"ruff":          {recommended: "0.15.22", defaultMinimum: "0.8.0", repositoryMinimum: "0.8.0"},
-		"shfmt":         {recommended: "3.13.1"},
+		"shfmt":         {recommended: "3.15.0"},
 		"syft":          {recommended: "1.57.1", defaultMinimum: "1.57.1", repositoryMinimum: "1.57.1"},
 		"yamlfmt":       {recommended: "0.21.0", defaultMinimum: "0.16.0", repositoryMinimum: "0.16.0"},
 		"yamllint":      {recommended: "1.38.0", defaultMinimum: "1.33.0", repositoryMinimum: "1.33.0"},
