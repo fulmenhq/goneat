@@ -225,8 +225,8 @@ func TestSyftInvoker_ResolveBinaryIntegration(t *testing.T) {
 		t.Fatalf("Failed to create bin dir: %v", err)
 	}
 
-	// Create a fake syft binary in managed location
-	syftVersionDir := filepath.Join(binDir, "syft@1.0.0")
+	// Create a fake syft binary in managed location meeting minimum_version
+	syftVersionDir := filepath.Join(binDir, "syft@1.57.2")
 	if err := os.MkdirAll(syftVersionDir, 0750); err != nil {
 		t.Fatalf("Failed to create syft version dir: %v", err)
 	}

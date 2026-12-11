@@ -27,7 +27,7 @@ jobs:
         shell: bash
     steps:
       - name: Checkout (tag object and committed pins)
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           persist-credentials: false
           fetch-depth: 0
@@ -64,7 +64,7 @@ jobs:
     runs-on: ubuntu-latest-x64-m
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
       - name: Validate VERSION matches tag
         run: |
           VERSION_FILE=$(cat VERSION)
@@ -77,7 +77,7 @@ jobs:
           fi
           echo "✅ VERSION matches tag"
       - name: Download the exact natively accepted candidate bytes
-        uses: actions/download-artifact@v4.1.8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
         with:
           name: release-candidate
           path: dist/release
@@ -88,7 +88,7 @@ jobs:
           sha256sum --check SHA256SUMS
           sha512sum --check SHA512SUMS
       - name: Create GitHub Release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60  # v3.0.5
         with:
           files: |
             dist/release/goneat_*.tar.gz

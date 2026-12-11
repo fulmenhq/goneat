@@ -12,24 +12,24 @@ jobs:
     outputs:
       version: ${{ steps.identity.outputs.version }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5  # v7.1.0
         with:
-          go-version: '1.26.11'
+          go-version: '1.26.12'
       - name: Record candidate identity
         id: identity
         shell: bash
         run: |
           set -euo pipefail
           echo "version=$(cat VERSION)" >> "$GITHUB_OUTPUT"
-          test "$(go env GOVERSION)" = go1.26.11
+          test "$(go env GOVERSION)" = go1.26.12
       - name: Test candidate integrity and architecture negative controls
         run: python3 scripts/test_native_contract.py
       - name: Build and package the five release targets
         env:
-          GOTOOLCHAIN: go1.26.11
+          GOTOOLCHAIN: go1.26.12
         run: make release-build
       - name: Record producer provenance
         shell: bash
@@ -40,10 +40,10 @@ jobs:
           Path('dist/release/candidate.json').write_text(json.dumps({
               'source_sha': os.environ['GITHUB_SHA'],
               'version': Path('VERSION').read_text().strip(),
-              'compiler': 'go1.26.11',
+              'compiler': 'go1.26.12',
           }))
           PY
-      - uses: actions/upload-artifact@v4.6.2
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
           name: release-candidate
           path: dist/release/
@@ -67,27 +67,27 @@ jobs:
             target: windows/arm64
     runs-on: ${{ matrix.runner }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-python@v6
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
           python-version: '3.13'
           architecture: ${{ endsWith(matrix.target, '/arm64') && 'arm64' || 'x64' }}
       - name: Set up native source-contract toolchain
-        uses: actions/setup-go@v5
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5  # v7.1.0
         with:
-          go-version: '1.26.11'
+          go-version: '1.26.12'
       - name: Require native source capture, privacy and publication contracts
         run: python scripts/source-contract.py --target "${{ matrix.target }}" --source-sha "${{ github.sha }}" --receipt "${{ runner.temp }}/source-contract.json"
       - name: Retain native source-contract evidence
-        uses: actions/upload-artifact@v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
           name: source-contract-${{ runner.os }}-${{ runner.arch }}
           path: ${{ runner.temp }}/source-contract.json
           if-no-files-found: error
           retention-days: 7
-      - uses: actions/download-artifact@v4.1.8
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
         with:
           name: release-candidate
           path: candidate

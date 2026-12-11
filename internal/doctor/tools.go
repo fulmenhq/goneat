@@ -174,6 +174,9 @@ func CheckTool(t Tool) Status {
 		if hint := managedBinaryNotFirstHint(t, binaryPath, status); hint != "" {
 			status.Instructions = hint
 			logger.Warn(hint)
+		} else if shadow := staleManagedShadowHint(t, binaryPath, status.Version); shadow != "" {
+			status.Instructions = shadow
+			logger.Warn(shadow)
 		}
 		return status
 	}
@@ -680,9 +683,39 @@ func getEnvOverrideForTool(toolName string) string {
 	switch toolName {
 	case "syft":
 		return "GONEAT_TOOL_SYFT"
+	case "grype":
+		return "GONEAT_TOOL_GRYPE"
 	default:
 		return ""
 	}
+}
+
+// staleManagedShadowHint reports when a stale managed copy in ~/.goneat/tools/bin
+// is older than the active PATH binary (e.g., an old managed syft@1.33.0 alongside
+// a newer Homebrew syft in PATH).
+func staleManagedShadowHint(t Tool, pathBinary string, pathVersion string) string {
+	if strings.TrimSpace(pathVersion) == "" {
+		return ""
+	}
+	managed, err := tools.FindManagedBinaries(t.Name)
+	if err != nil || len(managed) == 0 {
+		return ""
+	}
+	var stale []string
+	for _, m := range managed {
+		if m.Path == pathBinary {
+			continue
+		}
+		cmp, cmpErr := versioning.Compare(versioning.SchemeSemverFull, m.Version, pathVersion)
+		if cmpErr == nil && cmp == versioning.ComparisonLess {
+			stale = append(stale, fmt.Sprintf("%s@%s (%s)", t.Name, m.Version, m.Path))
+		}
+	}
+	if len(stale) == 0 {
+		return ""
+	}
+	return fmt.Sprintf("stale managed %s copy older than PATH %s (%s): %s; remove stale directory under ~/.goneat/tools/bin/ or upgrade",
+		t.Name, pathVersion, pathBinary, strings.Join(stale, ", "))
 }
 
 func detectVersionWithPath(t Tool, binaryPath string) string {

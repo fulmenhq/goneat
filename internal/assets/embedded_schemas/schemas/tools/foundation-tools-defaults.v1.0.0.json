@@ -203,6 +203,10 @@
         "recommended_version": {
           "type": "string",
           "description": "Recommended version"
+        },
+        "maximum_version": {
+          "type": "string",
+          "description": "Optional maximum supported version (ceiling for formatter parity)"
         }
       },
       "additionalProperties": false

@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/bmatcuk/doublestar/v4"
+	intdoctor "github.com/fulmenhq/goneat/internal/doctor"
 	"github.com/fulmenhq/goneat/pkg/ignore"
 	"github.com/fulmenhq/goneat/pkg/logger"
 	"github.com/fulmenhq/goneat/pkg/safeio"
@@ -386,6 +387,7 @@ func (r *LintAssessmentRunner) runShfmtAssessment(target string, config Assessme
 		logger.Info("shfmt not found in PATH; skipping shell format lint")
 		return nil, nil
 	}
+	logShfmtVersionDrift()
 
 	args := []string{"-d"}
 	yamlFix := ov != nil && ov.Shfmt != nil && boolWithDefault(ov.Shfmt.Fix, false)
@@ -1115,6 +1117,42 @@ func shfmtRewrites(config AssessmentConfig, yamlFix bool) bool {
 		return false
 	}
 	return config.LintShellFix || yamlFix || config.Mode == AssessmentModeFix
+}
+
+func logShfmtVersionDrift() {
+	toolsConfig, err := intdoctor.LoadToolsConfig()
+	if err != nil || toolsConfig == nil {
+		return
+	}
+	toolCfg, ok := toolsConfig.GetTool("shfmt")
+	if !ok {
+		return
+	}
+	policy, err := toolCfg.VersionPolicy()
+	if err != nil || policy.IsZero() {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, "shfmt", "-version").CombinedOutput() // #nosec G204 - hardcoded tool invocation
+	if err != nil {
+		return
+	}
+	actual := strings.TrimSpace(string(out))
+	if actual == "" {
+		return
+	}
+	eval, err := versioning.Evaluate(policy, actual)
+	if err != nil {
+		return
+	}
+	if !eval.MeetsMinimum {
+		logger.Warn(fmt.Sprintf("shfmt version %s is below minimum %s", eval.ActualVersion, eval.MinimumVersion))
+	} else if !eval.MeetsMaximum {
+		logger.Warn(fmt.Sprintf("shfmt version %s exceeds maximum %s (formatting may differ from pinned runners)", eval.ActualVersion, eval.MaximumVersion))
+	} else if !eval.MeetsRecommended {
+		logger.Warn(fmt.Sprintf("shfmt version %s differs from recommended %s (formatting may differ from pinned runners)", eval.ActualVersion, eval.RecommendedVersion))
+	}
 }
 
 func issuesFromFiles(files []string, message string) []Issue {

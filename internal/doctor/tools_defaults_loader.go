@@ -42,6 +42,7 @@ type ToolDefinition struct {
 	VersionScheme        string              `yaml:"version_scheme,omitempty"`
 	MinimumVersion       string              `yaml:"minimum_version,omitempty"`
 	RecommendedVersion   string              `yaml:"recommended_version,omitempty"`
+	MaximumVersion       string              `yaml:"maximum_version,omitempty"`
 }
 
 // ScopeDefinition represents a scope definition from the defaults config
@@ -195,6 +196,7 @@ func ConvertToToolsConfig(tools []ToolDefinition, scopeName string, scopeDescrip
 			VersionScheme:      toolDef.VersionScheme,
 			MinimumVersion:     toolDef.MinimumVersion,
 			RecommendedVersion: toolDef.RecommendedVersion,
+			MaximumVersion:     toolDef.MaximumVersion,
 		}
 
 		if len(toolDef.InstallerPriority) > 0 {
@@ -307,6 +309,7 @@ func ConvertToToolsConfigWithAllScopes(defaultsConfig *ToolsDefaultsConfig, lang
 			Advisory:           toolDef.Advisory,
 			MinimumVersion:     toolDef.MinimumVersion,
 			RecommendedVersion: toolDef.RecommendedVersion,
+			MaximumVersion:     toolDef.MaximumVersion,
 		}
 
 		// Handle package_managers field - convert to installer_priority

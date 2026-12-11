@@ -48,6 +48,7 @@ type Tool struct {
 	MinVersion         string            `yaml:"min_version,omitempty" json:"min_version,omitempty"`
 	MinimumVersion     string            `yaml:"minimum_version,omitempty" json:"minimum_version,omitempty"`
 	RecommendedVersion string            `yaml:"recommended_version,omitempty" json:"recommended_version,omitempty"`
+	MaximumVersion     string            `yaml:"maximum_version,omitempty" json:"maximum_version,omitempty"`
 	DisallowedVersions []string          `yaml:"disallowed_versions,omitempty" json:"disallowed_versions,omitempty"`
 	Artifacts          *ArtifactManifest `yaml:"artifacts,omitempty" json:"artifacts,omitempty"`
 	Cooling            *CoolingConfig    `yaml:"cooling,omitempty" json:"cooling,omitempty"` // v1.2.0: optional tool-specific cooling policy override
@@ -279,7 +280,7 @@ func (t Tool) VersionPolicy() (versioning.Policy, error) {
 	if strings.TrimSpace(t.MinVersion) != "" && strings.TrimSpace(t.MinimumVersion) != "" {
 		return versioning.Policy{}, fmt.Errorf("both min_version and minimum_version are set; use only minimum_version")
 	}
-	if t.VersionScheme == "" && t.MinVersion == "" && t.MinimumVersion == "" && t.RecommendedVersion == "" && len(t.DisallowedVersions) == 0 {
+	if t.VersionScheme == "" && t.MinVersion == "" && t.MinimumVersion == "" && t.RecommendedVersion == "" && t.MaximumVersion == "" && len(t.DisallowedVersions) == 0 {
 		return versioning.Policy{Scheme: versioning.SchemeLexical}, nil
 	}
 	scheme, err := parseScheme(t.VersionScheme)
@@ -300,6 +301,7 @@ func (t Tool) VersionPolicy() (versioning.Policy, error) {
 		Scheme:             scheme,
 		MinimumVersion:     minVersion,
 		RecommendedVersion: strings.TrimSpace(t.RecommendedVersion),
+		MaximumVersion:     strings.TrimSpace(t.MaximumVersion),
 		DisallowedVersions: cleanDisallowed,
 	}
 	return policy, nil

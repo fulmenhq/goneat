@@ -22,7 +22,7 @@
 # which can jump to a cached newer toolchain during `go install`. Pin
 # GOTOOLCHAIN to the module line in go.mod.
 set -euo pipefail
-export GOTOOLCHAIN="${GOTOOLCHAIN:-go1.26.11}"
+export GOTOOLCHAIN="${GOTOOLCHAIN:-go1.26.12}"
 
 # Pins: config/tools/foundation-tools-defaults.yaml recommended_version.
 # goimports has no recommended pin there; match go.mod's golang.org/x/tools.

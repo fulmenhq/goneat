@@ -64,8 +64,9 @@ type SyftInvoker struct {
 
 func NewSyftInvoker() (*SyftInvoker, error) {
 	syftPath, err := tools.ResolveBinary("syft", tools.ResolveOptions{
-		EnvOverride: "GONEAT_TOOL_SYFT",
-		AllowPath:   true,
+		EnvOverride:    "GONEAT_TOOL_SYFT",
+		AllowPath:      true,
+		MinimumVersion: tools.MinimumVersionForTool("syft"),
 	})
 	if err != nil {
 		return nil, fmt.Errorf("syft binary not found: %w", err)

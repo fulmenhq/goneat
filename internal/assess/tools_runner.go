@@ -118,6 +118,14 @@ func (r *ToolsRunner) Assess(ctx context.Context, target string, config Assessme
 						Message:  fmt.Sprintf("Tool %s version %s does not meet minimum requirement %s (scheme: %s)", tool.Name, status.Version, tool.VersionPolicy.MinimumVersion, tool.VersionPolicy.Scheme),
 						Category: r.GetCategory(),
 					})
+				} else if !eval.MeetsMaximum {
+					policyViolations = append(policyViolations, Issue{
+						File:     "tools",
+						Line:     0,
+						Severity: SeverityMedium,
+						Message:  fmt.Sprintf("Tool %s version %s exceeds maximum version %s (scheme: %s)", tool.Name, status.Version, tool.VersionPolicy.MaximumVersion, tool.VersionPolicy.Scheme),
+						Category: r.GetCategory(),
+					})
 				} else if !eval.MeetsRecommended {
 					policyViolations = append(policyViolations, Issue{
 						File:     "tools",
@@ -214,7 +222,7 @@ func convertToolsConfigToLegacy(toolConfigs []intdoctor.ToolConfig) ([]intdoctor
 		policy := versioning.Policy{}
 
 		// Only set scheme and evaluate versions if constraints are specified
-		hasConstraints := tc.MinimumVersion != "" || tc.RecommendedVersion != "" || len(tc.DisallowedVersions) > 0
+		hasConstraints := tc.MinimumVersion != "" || tc.RecommendedVersion != "" || tc.MaximumVersion != "" || len(tc.DisallowedVersions) > 0
 
 		if hasConstraints {
 			if tc.VersionScheme != "" {
@@ -236,6 +244,9 @@ func convertToolsConfigToLegacy(toolConfigs []intdoctor.ToolConfig) ([]intdoctor
 			}
 			if tc.RecommendedVersion != "" {
 				policy.RecommendedVersion = tc.RecommendedVersion
+			}
+			if tc.MaximumVersion != "" {
+				policy.MaximumVersion = tc.MaximumVersion
 			}
 			if len(tc.DisallowedVersions) > 0 {
 				policy.DisallowedVersions = tc.DisallowedVersions

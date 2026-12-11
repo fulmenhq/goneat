@@ -118,6 +118,7 @@ foundation_tools:
     auto_install_safe: true
     version_scheme: "semver"
     recommended_version: "3.15.0"
+    maximum_version: "3.15.0"
   - name: shellcheck
     description: "Shell script analyzer"
     kind: "system"
@@ -184,7 +185,7 @@ go_tools:
     auto_install_safe: true
     version_scheme: "semver"
     minimum_version: "1.21.0"
-    recommended_version: "1.26.11"
+    recommended_version: "1.26.12"
   - name: go-licenses
     description: "License compliance for Go dependencies"
     kind: "go"
@@ -376,8 +377,8 @@ sbom_tools:
       windows: ["scoop"]
     auto_install_safe: true
     version_scheme: "semver"
-    minimum_version: "1.57.1"
-    recommended_version: "1.57.1"
+    minimum_version: "1.57.2"
+    recommended_version: "1.57.2"
   - name: grype
     description: "Vulnerability scanner for container images and SBOMs"
     kind: "system"
@@ -391,8 +392,8 @@ sbom_tools:
       windows: ["scoop"]
     auto_install_safe: true
     version_scheme: "semver"
-    minimum_version: "0.121.3"
-    recommended_version: "0.121.3"
+    minimum_version: "0.122.1"
+    recommended_version: "0.122.1"
 # =============================================================================
 # CICD SCOPE - Local CI/CD runner tools (optional)
 # =============================================================================
