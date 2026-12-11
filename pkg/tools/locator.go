@@ -1,9 +1,12 @@
 package tools
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -64,19 +67,9 @@ func parseBinaryVersionOutput(output string) (string, error) {
 		return "", fmt.Errorf("empty version output")
 	}
 
-	// 1. JSON output (e.g. `{"version":"1.57.2"}`)
+	// 1. JSON output (e.g. `{"version":"1.57.2"}`) — reject duplicate or non-string version keys
 	if strings.HasPrefix(trimmed, "{") {
-		var payload struct {
-			Version string `json:"version"`
-		}
-		if err := json.Unmarshal([]byte(trimmed), &payload); err != nil {
-			return "", fmt.Errorf("invalid version JSON: %w", err)
-		}
-		v := strings.TrimSpace(payload.Version)
-		if !isValidSemver(v) {
-			return "", fmt.Errorf("invalid semver in JSON version field: %q", payload.Version)
-		}
-		return v, nil
+		return parseStrictJSONVersion(trimmed)
 	}
 
 	// 2. Structured key-value output with an authoritative "Version:" line (syft, grype, etc.)
@@ -132,6 +125,71 @@ func parseBinaryVersionOutput(output string) (string, error) {
 		return "", fmt.Errorf("no valid semver token found in %q", nonEmpty[0])
 	}
 	return matched, nil
+}
+
+func parseStrictJSONVersion(trimmed string) (string, error) {
+	dec := json.NewDecoder(strings.NewReader(trimmed))
+	tok, err := dec.Token()
+	if err != nil {
+		return "", fmt.Errorf("invalid version JSON: %w", err)
+	}
+	delim, ok := tok.(json.Delim)
+	if !ok || delim != '{' {
+		return "", fmt.Errorf("invalid version JSON: expected object")
+	}
+
+	var (
+		found   bool
+		version string
+	)
+	for dec.More() {
+		keyTok, keyErr := dec.Token()
+		if keyErr != nil {
+			return "", fmt.Errorf("invalid version JSON key: %w", keyErr)
+		}
+		key, ok := keyTok.(string)
+		if !ok {
+			return "", fmt.Errorf("invalid version JSON key type")
+		}
+		var raw json.RawMessage
+		if decErr := dec.Decode(&raw); decErr != nil {
+			return "", fmt.Errorf("invalid version JSON value for %q: %w", key, decErr)
+		}
+		if strings.EqualFold(key, "version") {
+			if found {
+				return "", fmt.Errorf("ambiguous duplicate version field in JSON")
+			}
+			rawTrimmed := bytes.TrimSpace(raw)
+			if len(rawTrimmed) == 0 || rawTrimmed[0] != '"' {
+				return "", fmt.Errorf("version field in JSON must be a string")
+			}
+			var v string
+			if err := json.Unmarshal(rawTrimmed, &v); err != nil {
+				return "", fmt.Errorf("invalid version string in JSON: %w", err)
+			}
+			v = strings.TrimSpace(v)
+			if !isValidSemver(v) {
+				return "", fmt.Errorf("invalid semver in JSON version field: %q", v)
+			}
+			found = true
+			version = v
+		}
+	}
+	endTok, err := dec.Token()
+	if err != nil {
+		return "", fmt.Errorf("invalid version JSON closing token: %w", err)
+	}
+	if endDelim, ok := endTok.(json.Delim); !ok || endDelim != '}' {
+		return "", fmt.Errorf("invalid version JSON: expected closing brace")
+	}
+	var trailing json.RawMessage
+	if err := dec.Decode(&trailing); !errors.Is(err, io.EOF) {
+		return "", fmt.Errorf("invalid version JSON: trailing data after object")
+	}
+	if !found {
+		return "", fmt.Errorf("missing version field in JSON")
+	}
+	return version, nil
 }
 
 func looksVersionLike(tok string) bool {
@@ -378,13 +436,18 @@ func findToolsConfigPath() (string, error) {
 	}
 	for {
 		candidate := filepath.Join(dir, ".goneat", "tools.yaml")
-		info, statErr := os.Stat(candidate)
-		if statErr == nil {
-			if !info.IsDir() {
-				return candidate, nil
+		_, lstatErr := os.Lstat(candidate)
+		if lstatErr == nil {
+			info, statErr := os.Stat(candidate)
+			if statErr != nil {
+				return "", fmt.Errorf("invalid tools config at %s: %w", candidate, statErr)
 			}
-		} else if !os.IsNotExist(statErr) {
-			return "", fmt.Errorf("failed to stat %s: %w", candidate, statErr)
+			if !info.Mode().IsRegular() {
+				return "", fmt.Errorf("tools config at %s is not a regular file", candidate)
+			}
+			return candidate, nil
+		} else if !os.IsNotExist(lstatErr) {
+			return "", fmt.Errorf("failed to stat %s: %w", candidate, lstatErr)
 		}
 		parent := filepath.Dir(dir)
 		if parent == dir {
@@ -394,11 +457,25 @@ func findToolsConfigPath() (string, error) {
 	}
 }
 
+func decodeSingleYAML(data []byte, out interface{}) error {
+	dec := yaml.NewDecoder(bytes.NewReader(data))
+	if err := dec.Decode(out); err != nil {
+		return err
+	}
+	var extra interface{}
+	if err := dec.Decode(&extra); !errors.Is(err, io.EOF) {
+		if err == nil {
+			return fmt.Errorf("multiple YAML documents are not allowed")
+		}
+		return fmt.Errorf("trailing YAML document error: %w", err)
+	}
+	return nil
+}
+
 // MinimumVersionForTool returns the configured minimum_version for toolName from
 // the nearest ancestor .goneat/tools.yaml if present, falling back to embedded
 // foundation defaults when no repository config defines the tool.
-// Read or parse errors in repository configuration or embedded defaults fail closed
-// and are returned to the caller.
+// Read, schema, multi-document, or policy errors fail closed and are returned.
 func MinimumVersionForTool(toolName string) (string, error) {
 	// 1. Repository .goneat/tools.yaml (walking up from cwd)
 	cfgPath, err := findToolsConfigPath()
@@ -410,18 +487,19 @@ func MinimumVersionForTool(toolName string) (string, error) {
 		if readErr != nil {
 			return "", fmt.Errorf("failed to read %s: %w", cfgPath, readErr)
 		}
-		cfg, parseErr := ParseConfig(data)
-		if parseErr != nil {
+		if valErr := ValidateBytes(data); valErr != nil {
+			return "", fmt.Errorf("invalid tools config %s: %w", cfgPath, valErr)
+		}
+		var cfg Config
+		if parseErr := decodeSingleYAML(data, &cfg); parseErr != nil {
 			return "", fmt.Errorf("failed to parse %s: %w", cfgPath, parseErr)
 		}
 		if t, ok := cfg.GetTool(toolName); ok {
-			if v := strings.TrimSpace(t.MinimumVersion); v != "" {
-				return v, nil
+			policy, polErr := t.VersionPolicy()
+			if polErr != nil {
+				return "", fmt.Errorf("invalid version policy for %s in %s: %w", toolName, cfgPath, polErr)
 			}
-			if v := strings.TrimSpace(t.MinVersion); v != "" {
-				return v, nil
-			}
-			return "", nil
+			return policy.MinimumVersion, nil
 		}
 	}
 
@@ -441,7 +519,7 @@ func MinimumVersionForTool(toolName string) (string, error) {
 		SBOMTools       []Tool `yaml:"sbom_tools"`
 		CICDTools       []Tool `yaml:"cicd_tools"`
 	}
-	if err := yaml.Unmarshal(data, &defaults); err != nil {
+	if err := decodeSingleYAML(data, &defaults); err != nil {
 		return "", fmt.Errorf("failed to parse embedded foundation-tools-defaults.yaml: %w", err)
 	}
 	allGroups := [][]Tool{
@@ -457,13 +535,11 @@ func MinimumVersionForTool(toolName string) (string, error) {
 	for _, group := range allGroups {
 		for _, t := range group {
 			if t.Name == toolName {
-				if v := strings.TrimSpace(t.MinimumVersion); v != "" {
-					return v, nil
+				policy, polErr := t.VersionPolicy()
+				if polErr != nil {
+					return "", fmt.Errorf("invalid embedded version policy for %s: %w", toolName, polErr)
 				}
-				if v := strings.TrimSpace(t.MinVersion); v != "" {
-					return v, nil
-				}
-				return "", nil
+				return policy.MinimumVersion, nil
 			}
 		}
 	}

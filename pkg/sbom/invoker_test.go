@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"testing"
@@ -236,38 +237,7 @@ func TestSyftInvoker_ResolveBinaryIntegration(t *testing.T) {
 		syftBinaryName += ".exe"
 	}
 	syftBinaryPath := filepath.Join(syftVersionDir, syftBinaryName)
-
-	// Create a fake binary that outputs version for `version` and CycloneDX JSON otherwise
-	fakeSyftContent := `#!/bin/bash
-if [ "$1" = "version" ]; then
-  echo "Version: 1.57.2"
-  exit 0
-fi
-cat << 'EOF'
-{
-  "bomFormat": "CycloneDX",
-  "specVersion": "1.4",
-  "serialNumber": "urn:uuid:12345678-1234-1234-1234-123456789012",
-  "version": 1,
-  "components": [
-    {
-      "type": "library",
-      "name": "github.com/spf13/cobra",
-      "version": "v1.8.0"
-    }
-  ]
-}
-EOF`
-	if runtime.GOOS == "windows" {
-		fakeSyftContent = `@if "%1"=="version" (echo Version: 1.57.2 & exit /b 0)` + "\n" + `echo {`
-		fakeSyftContent += "\n" + `  "bomFormat": "CycloneDX",`
-		fakeSyftContent += "\n" + `  "specVersion": "1.4",`
-		fakeSyftContent += "\n" + `  "components": []`
-		fakeSyftContent += "\n" + `}`
-	}
-	if err := os.WriteFile(syftBinaryPath, []byte(fakeSyftContent), 0750); err != nil {
-		t.Fatalf("Failed to create fake syft binary: %v", err)
-	}
+	writeFakeSyftExecutable(t, syftBinaryPath, `{"bomFormat":"CycloneDX","specVersion":"1.4","serialNumber":"urn:uuid:12345678-1234-1234-1234-123456789012","version":1,"components":[{"type":"library","name":"github.com/spf13/cobra","version":"v1.8.0"}]}`)
 
 	// Test that NewSyftInvoker finds the managed binary
 	invoker, err := NewSyftInvoker()
@@ -283,19 +253,10 @@ EOF`
 	// Test env override takes precedence
 	overrideDir := t.TempDir()
 	customPath := filepath.Join(overrideDir, "custom-syft")
-	customContent := `#!/bin/bash
-if [ "$1" = "version" ]; then
-  echo "Version: 1.57.2"
-  exit 0
-fi
-echo '{"bomFormat": "CycloneDX", "components": [{"name": "custom", "version": "1.0.0"}]}'`
 	if runtime.GOOS == "windows" {
-		customContent = `@if "%1"=="version" (echo Version: 1.57.2 & exit /b 0)` + "\n" + `@echo {"bomFormat": "CycloneDX", "components": [{"name": "custom", "version": "1.0.0"}]}`
-		customPath += ".bat"
+		customPath += ".exe"
 	}
-	if err := os.WriteFile(customPath, []byte(customContent), 0o755); err != nil {
-		t.Fatalf("Failed to create custom syft: %v", err)
-	}
+	writeFakeSyftExecutable(t, customPath, `{"bomFormat":"CycloneDX","components":[{"name":"custom","version":"1.0.0"}]}`)
 	_ = os.Setenv("GONEAT_TOOL_SYFT", customPath) // Ignore error in test setup
 
 	// Create new invoker - should use env override
@@ -306,6 +267,27 @@ echo '{"bomFormat": "CycloneDX", "components": [{"name": "custom", "version": "1
 
 	if invoker2.syftPath != customPath {
 		t.Errorf("Expected syft path %s with env override, got %s", customPath, invoker2.syftPath)
+	}
+}
+
+func writeFakeSyftExecutable(t *testing.T, destPath string, jsonPayload string) {
+	t.Helper()
+	if runtime.GOOS != "windows" {
+		script := "#!/bin/sh\nif [ \"$1\" = \"version\" ]; then\n  echo \"Version: 1.57.2\"\n  exit 0\nfi\ncat << 'EOF'\n" + jsonPayload + "\nEOF\n"
+		if err := os.WriteFile(destPath, []byte(script), 0o750); err != nil {
+			t.Fatalf("Failed to create fake syft script: %v", err)
+		}
+		return
+	}
+	srcDir := t.TempDir()
+	srcFile := filepath.Join(srcDir, "main.go")
+	src := "package main\nimport (\"fmt\"; \"os\")\nfunc main() {\n\tif len(os.Args) > 1 && os.Args[1] == \"version\" {\n\t\tfmt.Println(\"Version: 1.57.2\")\n\t\treturn\n\t}\n\tfmt.Println(`" + jsonPayload + "`)\n}\n"
+	if err := os.WriteFile(srcFile, []byte(src), 0o600); err != nil {
+		t.Fatalf("Failed to write fake syft source: %v", err)
+	}
+	cmd := exec.Command("go", "build", "-o", destPath, srcFile) // #nosec G204 - test helper compiling local stub
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("Failed to build fake Windows syft binary: %v\n%s", err, string(out))
 	}
 }
 

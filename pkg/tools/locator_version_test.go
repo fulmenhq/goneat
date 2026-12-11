@@ -55,6 +55,10 @@ func TestParseBinaryVersionOutput(t *testing.T) {
 		{"single line four segments", "syft 1.57.2.1\n"},
 		{"ambiguous multiline without Version field", "SchemaVersion: 16.1.13\nOther: 1.57.2\n"},
 		{"json invalid semver", `{"version":"1.57.2-"}`},
+		{"json duplicate version key", `{"version":"1.57.2-rc.1","version":"1.57.2"}`},
+		{"json case-colliding version keys", `{"version":"1.57.1","Version":"1.57.2"}`},
+		{"json null version", `{"version":null}`},
+		{"json trailing document", `{"version":"1.57.2"}{"version":"1.57.2"}`},
 	}
 	for _, tc := range invalid {
 		t.Run("invalid/"+tc.name, func(t *testing.T) {
@@ -274,7 +278,7 @@ func TestResolveBinary_HighestSemverAndMinimumVersion(t *testing.T) {
 		if err := os.MkdirAll(sub, 0o750); err != nil {
 			t.Fatal(err)
 		}
-		yamlCfg := "tools:\n  syft:\n    name: syft\n    minimum_version: \"2.0.0\"\n"
+		yamlCfg := "scopes:\n  sbom:\n    description: SBOM tools\n    tools:\n      - syft\ntools:\n  syft:\n    name: syft\n    description: SBOM generator\n    kind: system\n    detect_command: syft version\n    version_scheme: semver\n    minimum_version: \"2.0.0\"\n"
 		if err := os.WriteFile(filepath.Join(root, ".goneat", "tools.yaml"), []byte(yamlCfg), 0o600); err != nil {
 			t.Fatal(err)
 		}
@@ -294,12 +298,52 @@ func TestResolveBinary_HighestSemverAndMinimumVersion(t *testing.T) {
 			t.Fatalf("MinimumVersionForTool(syft) from subdir = %q, want 2.0.0", got)
 		}
 
+		// Conflicting min_version and minimum_version must fail closed.
+		conflictCfg := "scopes:\n  sbom:\n    description: SBOM tools\n    tools:\n      - syft\ntools:\n  syft:\n    name: syft\n    description: SBOM generator\n    kind: system\n    detect_command: syft version\n    min_version: \"1.0.0\"\n    minimum_version: \"2.0.0\"\n"
+		if err := os.WriteFile(filepath.Join(root, ".goneat", "tools.yaml"), []byte(conflictCfg), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := MinimumVersionForTool("syft"); err == nil {
+			t.Fatal("expected error when both min_version and minimum_version are set")
+		}
+
+		// Multi-document YAML must fail closed.
+		multiDocCfg := yamlCfg + "---\ntools: {}\n"
+		if err := os.WriteFile(filepath.Join(root, ".goneat", "tools.yaml"), []byte(multiDocCfg), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := MinimumVersionForTool("syft"); err == nil {
+			t.Fatal("expected error when .goneat/tools.yaml contains multiple documents")
+		}
+
 		// Malformed tools.yaml must return an error instead of silently falling back to embedded defaults.
 		if err := os.WriteFile(filepath.Join(root, ".goneat", "tools.yaml"), []byte("tools: [not-a-map\n"), 0o600); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := MinimumVersionForTool("syft"); err == nil {
 			t.Fatal("expected error when .goneat/tools.yaml is malformed")
+		}
+
+		// A directory or dangling symlink at .goneat/tools.yaml must fail closed instead of falling back.
+		if err := os.Remove(filepath.Join(root, ".goneat", "tools.yaml")); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Mkdir(filepath.Join(root, ".goneat", "tools.yaml"), 0o750); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := MinimumVersionForTool("syft"); err == nil {
+			t.Fatal("expected error when .goneat/tools.yaml is a directory")
+		}
+		if err := os.Remove(filepath.Join(root, ".goneat", "tools.yaml")); err != nil {
+			t.Fatal(err)
+		}
+		if runtime.GOOS != "windows" {
+			if err := os.Symlink(filepath.Join(root, "does-not-exist.yaml"), filepath.Join(root, ".goneat", "tools.yaml")); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := MinimumVersionForTool("syft"); err == nil {
+				t.Fatal("expected error when .goneat/tools.yaml is a dangling symlink")
+			}
 		}
 	})
 
