@@ -35,7 +35,7 @@ func TestPushGateCIFetchesHistoryAndInstallsTools(t *testing.T) {
 	checkout, install, preflight, prepush := -1, -1, -1, -1
 	for i, step := range job.Steps {
 		switch {
-		case step.Uses == "actions/checkout@v4" && checkout < 0:
+		case strings.HasPrefix(step.Uses, "actions/checkout@") && checkout < 0:
 			checkout = i
 			depth, present := step.With["fetch-depth"]
 			if !present {
