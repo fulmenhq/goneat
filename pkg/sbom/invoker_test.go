@@ -237,8 +237,12 @@ func TestSyftInvoker_ResolveBinaryIntegration(t *testing.T) {
 	}
 	syftBinaryPath := filepath.Join(syftVersionDir, syftBinaryName)
 
-	// Create a fake binary that outputs valid CycloneDX JSON
+	// Create a fake binary that outputs version for `version` and CycloneDX JSON otherwise
 	fakeSyftContent := `#!/bin/bash
+if [ "$1" = "version" ]; then
+  echo "Version: 1.57.2"
+  exit 0
+fi
 cat << 'EOF'
 {
   "bomFormat": "CycloneDX",
@@ -280,9 +284,13 @@ EOF`
 	overrideDir := t.TempDir()
 	customPath := filepath.Join(overrideDir, "custom-syft")
 	customContent := `#!/bin/bash
+if [ "$1" = "version" ]; then
+  echo "Version: 1.57.2"
+  exit 0
+fi
 echo '{"bomFormat": "CycloneDX", "components": [{"name": "custom", "version": "1.0.0"}]}'`
 	if runtime.GOOS == "windows" {
-		customContent = `@echo {"bomFormat": "CycloneDX", "components": [{"name": "custom", "version": "1.0.0"}]}`
+		customContent = `@if "%1"=="version" (echo Version: 1.57.2 & exit /b 0)` + "\n" + `@echo {"bomFormat": "CycloneDX", "components": [{"name": "custom", "version": "1.0.0"}]}`
 		customPath += ".bat"
 	}
 	if err := os.WriteFile(customPath, []byte(customContent), 0o755); err != nil {

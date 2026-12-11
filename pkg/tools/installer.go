@@ -492,27 +492,12 @@ func InstallWithPackageManager(tool Tool, opts InstallOptions) (*InstallResult, 
 }
 
 func FindToolBinary(toolName string) (string, error) {
-	binDir, err := GetBinDir()
+	candidates, err := FindManagedBinaries(toolName)
 	if err != nil {
-		logger.Debug("failed to get bin directory, falling back to PATH", logger.String("error", err.Error()))
-	} else {
-		entries, err := os.ReadDir(binDir)
-		if err == nil {
-			binaryName := toolName
-			if runtime.GOOS == "windows" {
-				binaryName += ".exe"
-			}
-
-			for _, entry := range entries {
-				if strings.HasPrefix(entry.Name(), toolName+"@") {
-					binaryPath := filepath.Join(binDir, entry.Name(), binaryName)
-					if _, err := os.Stat(binaryPath); err == nil {
-						logger.Debug("found tool in managed binaries", logger.String("path", binaryPath))
-						return binaryPath, nil
-					}
-				}
-			}
-		}
+		logger.Debug("failed to scan managed binaries, falling back to PATH", logger.String("error", err.Error()))
+	} else if len(candidates) > 0 {
+		logger.Debug("found tool in managed binaries", logger.String("path", candidates[0].Path), logger.String("version", candidates[0].Version))
+		return candidates[0].Path, nil
 	}
 
 	pathBinary, err := exec.LookPath(toolName)
