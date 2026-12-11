@@ -201,14 +201,7 @@ tools:
         - go-install
     version_scheme: semver
     recommended_version: "3.15.0"
-    # Tool-scoped cooling: the exception applies to the shfmt tool only.
-    cooling:
-      enabled: true
-      exceptions:
-        - pattern: "shfmt"
-          reason: "shfmt v3.15.0 (published 2026-12-01) is the recommended formatter version; it changes continuation-line indentation, so runners and developer hosts must move together. Formatter only; module verified by the Go checksum database. Approved 2026-12-04."
-          approved_by: "@3leapsdave"
-          until: "2026-12-08"
+    maximum_version: "3.15.0"
   shellcheck:
     name: shellcheck
     description: Shell script analyzer
@@ -307,8 +300,8 @@ tools:
         - scoop
         - winget
     version_scheme: semver
-    minimum_version: "1.26.11"
-    recommended_version: "1.26.11"
+    minimum_version: "1.26.12"
+    recommended_version: "1.26.12"
   go-licenses:
     name: go-licenses
     description: License compliance for Go dependencies
@@ -547,8 +540,8 @@ tools:
       windows:
         - scoop
     version_scheme: semver
-    minimum_version: "1.57.1"
-    recommended_version: "1.57.1"
+    minimum_version: "1.57.2"
+    recommended_version: "1.57.2"
   grype:
     name: grype
     description: Vulnerability scanner for container images and SBOMs
@@ -570,5 +563,5 @@ tools:
       windows:
         - scoop
     version_scheme: semver
-    minimum_version: "0.121.3"
-    recommended_version: "0.121.3"
+    minimum_version: "0.122.1"
+    recommended_version: "0.122.1"

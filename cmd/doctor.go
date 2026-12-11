@@ -386,6 +386,9 @@ func summarizePolicy(tool intdoctor.Tool, status intdoctor.Status) int {
 		logger.Warn(fmt.Sprintf("%s version %s below minimum %s", tool.Name, eval.ActualVersion, eval.MinimumVersion))
 		return 1
 	}
+	if !eval.MeetsMaximum {
+		logger.Warn(fmt.Sprintf("%s version %s exceeds maximum %s (drift from pinned ceiling)", tool.Name, eval.ActualVersion, eval.MaximumVersion))
+	}
 	if !eval.MeetsRecommended {
 		recommended := eval.RecommendedVersion
 		if recommended == "" {

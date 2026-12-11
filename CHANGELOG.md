@@ -9,6 +9,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v0.6.12] - 2026-12-11
+
+### Security
+
+- **Go**: raised the module line, repository minimum, CI pin, and release build reference to Go 1.26.12 (GO-2026-7039, GO-2026-7049, GO-2026-7051, GO-2026-7052). Foundation defaults recommend 1.26.12 and retain their generic Go 1.21.0 minimum.
+- **Dependencies**: upgraded `golang.org/x/net` to v0.64.0 and `golang.org/x/crypto` to v0.60.0 (GO-2026-7051, GO-2026-7052, GO-2026-5932), with bounded cooling exceptions in `.goneat/dependencies.yaml`.
+
+### Added
+
+- **Managed tool resolution**: `pkg/tools.ResolveBinary` now selects the highest semver binary under `~/.goneat/tools/bin/<tool>@<version>/`, skips candidates below `minimum_version` with a warning, checks `PATH` against `minimum_version`, and fails closed when no qualifying binary is available. `NewSyftInvoker` and `NewGrypeInvoker` enforce `minimum_version` from `.goneat/tools.yaml` or embedded defaults.
+- **Doctor shadow reporting**: `goneat doctor tools` warns when a stale managed copy is older than the active `PATH` binary.
+- **Version ceiling (`maximum_version`)**: added optional `maximum_version` support across the tools schemas, `pkg/versioning`, `doctor tools`, and `assess` tools checks. `shfmt` sets `maximum_version: "3.15.0"`, and shell format assessment logs version drift.
+
+### Changed
+
+- **SBOM tools**: raised minimum and recommended versions to Syft 1.57.2 and Grype 0.122.1 in both repository configuration and embedded defaults. Removed the expired `shfmt` cooling exception from `.goneat/tools.yaml`.
+- **CI**: SHA-pinned GitHub Actions workflows to Node 24 majors (`actions/checkout`, `actions/setup-go`, `actions/setup-python`, `actions/upload-artifact`, `actions/download-artifact`, `softprops/action-gh-release`).
+
+### Fixed
+
+- **Embedded asset verification**: `verifyTarget` in `cmd/content.go` compares bytes only so `make verify-embeds` succeeds in fresh checkouts with `0644` file modes.
+
 ## [v0.6.11] - 2026-12-04
 
 ### Fixed

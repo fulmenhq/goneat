@@ -1281,7 +1281,7 @@ func verifyTarget(target string, items []contentItem) (missing []string, changed
 	for _, rel := range order {
 		item := want[rel]
 		dst := filepath.Join(targetAbs, rel)
-		info, err := os.Stat(dst)
+		_, err := os.Stat(dst)
 		if errors.Is(err, os.ErrNotExist) {
 			missing = append(missing, rel)
 			continue
@@ -1292,7 +1292,7 @@ func verifyTarget(target string, items []contentItem) (missing []string, changed
 		// #nosec G304 -- paths validated to stay within repo
 		srcBytes, sErr := os.ReadFile(item.Path) // #nosec G304 -- paths validated to stay within repo
 		dstBytes, dErr := os.ReadFile(dst)       // #nosec G304 -- paths validated to stay within repo
-		if sErr != nil || dErr != nil || !bytes.Equal(srcBytes, dstBytes) || info.Mode()&0o777 != 0o640 {
+		if sErr != nil || dErr != nil || !bytes.Equal(srcBytes, dstBytes) {
 			changed = append(changed, rel)
 		}
 	}

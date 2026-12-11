@@ -38,6 +38,7 @@ type Policy struct {
 	Scheme             Scheme   `yaml:"version_scheme,omitempty" json:"version_scheme,omitempty"`
 	MinimumVersion     string   `yaml:"minimum_version,omitempty" json:"minimum_version,omitempty"`
 	RecommendedVersion string   `yaml:"recommended_version,omitempty" json:"recommended_version,omitempty"`
+	MaximumVersion     string   `yaml:"maximum_version,omitempty" json:"maximum_version,omitempty"`
 	DisallowedVersions []string `yaml:"disallowed_versions,omitempty" json:"disallowed_versions,omitempty"`
 }
 
@@ -46,10 +47,12 @@ type Evaluation struct {
 	ActualVersion      string   `json:"actual_version"`
 	MinimumVersion     string   `json:"minimum_version"`
 	RecommendedVersion string   `json:"recommended_version"`
+	MaximumVersion     string   `json:"maximum_version,omitempty"`
 	DisallowedVersions []string `json:"disallowed_versions,omitempty"`
 
 	MeetsMinimum     bool `json:"meets_minimum"`
 	MeetsRecommended bool `json:"meets_recommended"`
+	MeetsMaximum     bool `json:"meets_maximum"`
 	IsDisallowed     bool `json:"is_disallowed"`
 }
 
@@ -60,7 +63,7 @@ var (
 
 // IsZero returns true when the policy contains no constraints.
 func (p Policy) IsZero() bool {
-	noConstraints := strings.TrimSpace(p.MinimumVersion) == "" && strings.TrimSpace(p.RecommendedVersion) == "" && len(p.DisallowedVersions) == 0
+	noConstraints := strings.TrimSpace(p.MinimumVersion) == "" && strings.TrimSpace(p.RecommendedVersion) == "" && strings.TrimSpace(p.MaximumVersion) == "" && len(p.DisallowedVersions) == 0
 	if !noConstraints {
 		return false
 	}
@@ -75,6 +78,7 @@ func Evaluate(policy Policy, actual string) (Evaluation, error) {
 		ActualVersion:      strings.TrimSpace(actual),
 		MinimumVersion:     strings.TrimSpace(policy.MinimumVersion),
 		RecommendedVersion: strings.TrimSpace(policy.RecommendedVersion),
+		MaximumVersion:     strings.TrimSpace(policy.MaximumVersion),
 		DisallowedVersions: append([]string(nil), policy.DisallowedVersions...),
 	}
 
@@ -112,6 +116,18 @@ func Evaluate(policy Policy, actual string) (Evaluation, error) {
 		}
 	} else {
 		eval.MeetsRecommended = true
+	}
+
+	if eval.MaximumVersion != "" {
+		cmp, err := Compare(eval.Scheme, eval.ActualVersion, eval.MaximumVersion)
+		if err != nil {
+			return eval, fmt.Errorf("maximum comparison failed: %w", err)
+		}
+		if cmp == ComparisonLess || cmp == ComparisonEqual {
+			eval.MeetsMaximum = true
+		}
+	} else {
+		eval.MeetsMaximum = true
 	}
 
 	return eval, nil

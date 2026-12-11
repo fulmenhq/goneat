@@ -137,6 +137,11 @@ $defs:
         description: "Recommended version to target during upgrades"
         minLength: 1
         maxLength: 50
+      maximum_version:
+        type: string
+        description: "Optional maximum supported version (ceiling for exact-pin or formatter parity)"
+        minLength: 1
+        maxLength: 50
       disallowed_versions:
         type: array
         description: "Explicit versions that should never be used"

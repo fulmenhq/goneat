@@ -157,6 +157,16 @@ cooling:
       reason: "First-party LanyteHQ Go modules are pre-vetted by maintainers"
       approved_by: "@3leapsdave"
       approved_date: "2026-11-14"
+    - pattern: "golang.org/x/net"
+      reason: "Security patch v0.64.0 (published 2026-12-08) fixes GO-2026-7051 and GO-2026-7052; official Go sub-repository verified via Go checksum database"
+      approved_by: "@3leapsdave"
+      approved_date: "2026-12-11"
+      until: "2026-12-16"
+    - pattern: "golang.org/x/crypto"
+      reason: "Security patch v0.60.0 (published 2026-12-04) pulled in with x/net v0.64.0 and fixes GO-2026-5932; official Go sub-repository verified via Go checksum database"
+      approved_by: "@3leapsdave"
+      approved_date: "2026-12-11"
+      until: "2026-12-13"
 
     # Estate crate-name prefixes (crates.io). Required for Rust cooling;
     # Go-style github.com/org/* patterns do not apply to crate names.
@@ -283,6 +293,16 @@ vulnerabilities:
         The advisory now records a fixed version for the parent x/crypto module
         and a separate affected openpgp module. The exception rests on the
         absence of imports, not on the advisory having no fixed version.
+    - id: GO-2026-7038
+      status: not_imported
+      reason: "GO-2026-7038 affects encoding/json/v2 (and Go 1.27 encoding/json with ReportErrorsWithLegacySemantics); goneat builds on Go 1.26.12 and does not import encoding/json/v2."
+      analysis: |
+        govulncheck v1.9.0 reports GO-2026-7038 at module level only on stdlib
+        v1.26.12; goneat's code does not call any affected symbol and does not
+        import encoding/json/v2. Fixed in Go 1.27.5 (Go 1.27 remains outside
+        the qualified release toolchain for goneat).
+      verified_by: "@3leapsdave"
+      verified_date: "2026-12-11"
 
 # ============================================================================
 # POLICY ENGINE CONFIGURATION

@@ -17,9 +17,14 @@ type GrypeInvoker struct {
 }
 
 func NewGrypeInvoker() (*GrypeInvoker, error) {
+	minVersion, err := tools.MinimumVersionForTool("grype")
+	if err != nil {
+		return nil, fmt.Errorf("failed to load grype minimum version policy: %w", err)
+	}
 	grypePath, err := tools.ResolveBinary("grype", tools.ResolveOptions{
-		EnvOverride: "GONEAT_TOOL_GRYPE",
-		AllowPath:   true,
+		EnvOverride:    "GONEAT_TOOL_GRYPE",
+		AllowPath:      true,
+		MinimumVersion: minVersion,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("grype binary not found: %w", err)
