@@ -20,6 +20,51 @@ func writeFakeExecutable(t *testing.T, path string, version string) {
 	}
 }
 
+func TestParseBinaryVersionOutput(t *testing.T) {
+	valid := []struct {
+		name   string
+		output string
+		want   string
+	}{
+		{"syft kv", "Application:   syft\nVersion:       1.57.2\nBuildDate:     2026-11-16T19:32:58Z\n", "1.57.2"},
+		{"json", `{"application":"syft","version":"1.57.2"}`, "1.57.2"},
+		{"prerelease kv", "Version: 1.57.2-rc.1\n", "1.57.2-rc.1"},
+		{"prerelease double dash preserved", "Version: 1.57.2--\n", "1.57.2--"},
+		{"single line", "v3.15.0\n", "v3.15.0"},
+	}
+	for _, tc := range valid {
+		t.Run("valid/"+tc.name, func(t *testing.T) {
+			got, err := parseBinaryVersionOutput(tc.output)
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if got != tc.want {
+				t.Fatalf("got %q, want %q", got, tc.want)
+			}
+		})
+	}
+
+	invalid := []struct {
+		name   string
+		output string
+	}{
+		{"empty", ""},
+		{"trailing single dash", "Version: 1.57.2-\n"},
+		{"four segments", "Version: 1.57.2.1\n"},
+		{"single line trailing dash", "syft 1.57.2-\n"},
+		{"single line four segments", "syft 1.57.2.1\n"},
+		{"ambiguous multiline without Version field", "SchemaVersion: 16.1.13\nOther: 1.57.2\n"},
+		{"json invalid semver", `{"version":"1.57.2-"}`},
+	}
+	for _, tc := range invalid {
+		t.Run("invalid/"+tc.name, func(t *testing.T) {
+			if got, err := parseBinaryVersionOutput(tc.output); err == nil {
+				t.Fatalf("expected error for %q, got %q", tc.output, got)
+			}
+		})
+	}
+}
+
 func TestResolveBinary_HighestSemverAndMinimumVersion(t *testing.T) {
 	binName := "syft"
 	if runtime.GOOS == "windows" {
@@ -172,7 +217,55 @@ func TestResolveBinary_HighestSemverAndMinimumVersion(t *testing.T) {
 		}
 	})
 
-	t.Run("MinimumVersionForTool walks parent directories from subdirectory", func(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Run("default detector rejects malformed and prerelease versions across tiers", func(t *testing.T) {
+			tmpHome := t.TempDir()
+			t.Setenv("GONEAT_HOME", tmpHome)
+
+			// 1. Env override reporting malformed 1.57.2-- must fail closed
+			envDir := t.TempDir()
+			badEnv := filepath.Join(envDir, binName)
+			writeFakeExecutable(t, badEnv, "1.57.2--")
+			t.Setenv("GONEAT_TOOL_SYFT", badEnv)
+			if _, err := ResolveBinary("syft", ResolveOptions{
+				EnvOverride:    "GONEAT_TOOL_SYFT",
+				AllowPath:      false,
+				MinimumVersion: "1.57.2",
+			}); err == nil {
+				t.Fatal("expected env override reporting 1.57.2-- to fail closed")
+			}
+			t.Setenv("GONEAT_TOOL_SYFT", "")
+
+			// 2. Managed reporting prerelease 1.57.2-rc.1 and PATH reporting 1.57.2.1 both fail closed
+			managedBin := filepath.Join(tmpHome, "tools", "bin", "syft@1.57.2", binName)
+			writeFakeExecutable(t, managedBin, "1.57.2-rc.1")
+			pathDir := t.TempDir()
+			pathBin := filepath.Join(pathDir, binName)
+			writeFakeExecutable(t, pathBin, "1.57.2.1")
+			t.Setenv("PATH", pathDir)
+			if _, err := ResolveBinary("syft", ResolveOptions{
+				AllowPath:      true,
+				MinimumVersion: "1.57.2",
+			}); err == nil {
+				t.Fatal("expected managed prerelease and malformed PATH version to fail closed")
+			}
+
+			// 3. Qualifying PATH reporting valid 1.57.2 succeeds via default detector
+			writeFakeExecutable(t, pathBin, "1.57.2")
+			got, err := ResolveBinary("syft", ResolveOptions{
+				AllowPath:      true,
+				MinimumVersion: "1.57.2",
+			})
+			if err != nil {
+				t.Fatalf("expected qualifying PATH binary to pass default detector, got: %v", err)
+			}
+			if got != pathBin {
+				t.Fatalf("got %s, want %s", got, pathBin)
+			}
+		})
+	}
+
+	t.Run("MinimumVersionForTool walks parent directories and fails closed on malformed config", func(t *testing.T) {
 		root := t.TempDir()
 		sub := filepath.Join(root, "a", "b")
 		if err := os.MkdirAll(filepath.Join(root, ".goneat"), 0o750); err != nil {
@@ -193,8 +286,48 @@ func TestResolveBinary_HighestSemverAndMinimumVersion(t *testing.T) {
 		if err := os.Chdir(sub); err != nil {
 			t.Fatal(err)
 		}
-		if got := MinimumVersionForTool("syft"); got != "2.0.0" {
+		got, err := MinimumVersionForTool("syft")
+		if err != nil {
+			t.Fatalf("MinimumVersionForTool(syft) error: %v", err)
+		}
+		if got != "2.0.0" {
 			t.Fatalf("MinimumVersionForTool(syft) from subdir = %q, want 2.0.0", got)
+		}
+
+		// Malformed tools.yaml must return an error instead of silently falling back to embedded defaults.
+		if err := os.WriteFile(filepath.Join(root, ".goneat", "tools.yaml"), []byte("tools: [not-a-map\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := MinimumVersionForTool("syft"); err == nil {
+			t.Fatal("expected error when .goneat/tools.yaml is malformed")
+		}
+	})
+
+	t.Run("MinimumVersionForTool decodes all embedded foundation default groups", func(t *testing.T) {
+		emptyDir := t.TempDir()
+		orig, err := os.Getwd()
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chdir(orig) })
+		if err := os.Chdir(emptyDir); err != nil {
+			t.Fatal(err)
+		}
+		wantFloors := map[string]string{
+			"jq":    "1.7.0",   // foundation_tools
+			"biome": "2.0.0",   // typescript_tools
+			"gosec": "2.18.0",  // security_tools
+			"syft":  "1.57.2",  // sbom_tools
+			"grype": "0.122.1", // sbom_tools
+		}
+		for tool, want := range wantFloors {
+			got, err := MinimumVersionForTool(tool)
+			if err != nil {
+				t.Fatalf("MinimumVersionForTool(%s) error: %v", tool, err)
+			}
+			if got != want {
+				t.Fatalf("MinimumVersionForTool(%s) = %q, want %q", tool, got, want)
+			}
 		}
 	})
 }

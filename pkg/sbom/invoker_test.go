@@ -259,7 +259,7 @@ cat << 'EOF'
 }
 EOF`
 	if runtime.GOOS == "windows" {
-		fakeSyftContent = `echo {`
+		fakeSyftContent = `@if "%1"=="version" (echo Version: 1.57.2 & exit /b 0)` + "\n" + `echo {`
 		fakeSyftContent += "\n" + `  "bomFormat": "CycloneDX",`
 		fakeSyftContent += "\n" + `  "specVersion": "1.4",`
 		fakeSyftContent += "\n" + `  "components": []`

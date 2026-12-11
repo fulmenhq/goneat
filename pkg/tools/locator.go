@@ -2,12 +2,12 @@ package tools
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
 	"runtime"
 	"sort"
 	"strings"
@@ -41,14 +41,108 @@ type ResolveOptions struct {
 	VersionDetector func(binaryPath string) (string, error)
 }
 
-var semverExtractPattern = regexp.MustCompile(`\b(?:v)?(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)\b`)
-
 func isValidSemver(v string) bool {
 	if strings.TrimSpace(v) == "" {
 		return false
 	}
 	_, err := versioning.Compare(versioning.SchemeSemverFull, v, v)
 	return err == nil
+}
+
+// parseBinaryVersionOutput strictly extracts a complete semantic version from
+// tool version output without substring truncation.
+// Supported shapes:
+//   - JSON object with a "version" string field
+//   - Key-value lines containing an authoritative "Version: <semver>" line
+//   - Single-line output containing a single complete semver token
+//
+// Malformed tokens (e.g., "1.57.2--", "1.57.2-", "1.57.2.1") and ambiguous
+// outputs are rejected.
+func parseBinaryVersionOutput(output string) (string, error) {
+	trimmed := strings.TrimSpace(output)
+	if trimmed == "" {
+		return "", fmt.Errorf("empty version output")
+	}
+
+	// 1. JSON output (e.g. `{"version":"1.57.2"}`)
+	if strings.HasPrefix(trimmed, "{") {
+		var payload struct {
+			Version string `json:"version"`
+		}
+		if err := json.Unmarshal([]byte(trimmed), &payload); err != nil {
+			return "", fmt.Errorf("invalid version JSON: %w", err)
+		}
+		v := strings.TrimSpace(payload.Version)
+		if !isValidSemver(v) {
+			return "", fmt.Errorf("invalid semver in JSON version field: %q", payload.Version)
+		}
+		return v, nil
+	}
+
+	// 2. Structured key-value output with an authoritative "Version:" line (syft, grype, etc.)
+	lines := strings.Split(trimmed, "\n")
+	var foundVersionField string
+	for _, rawLine := range lines {
+		line := strings.TrimSpace(rawLine)
+		lower := strings.ToLower(line)
+		if strings.HasPrefix(lower, "version:") {
+			val := strings.TrimSpace(line[len("version:"):])
+			if val == "" || strings.ContainsAny(val, " \t") || !isValidSemver(val) {
+				return "", fmt.Errorf("invalid semver in Version field: %q", val)
+			}
+			if foundVersionField != "" && foundVersionField != val {
+				return "", fmt.Errorf("ambiguous Version fields: %q and %q", foundVersionField, val)
+			}
+			foundVersionField = val
+		}
+	}
+	if foundVersionField != "" {
+		return foundVersionField, nil
+	}
+
+	// 3. Fallback: single non-empty line containing exactly one complete version token
+	var nonEmpty []string
+	for _, rawLine := range lines {
+		if s := strings.TrimSpace(rawLine); s != "" {
+			nonEmpty = append(nonEmpty, s)
+		}
+	}
+	if len(nonEmpty) != 1 {
+		return "", fmt.Errorf("unable to identify authoritative version in multi-line output")
+	}
+
+	var matched string
+	for _, rawTok := range strings.Fields(nonEmpty[0]) {
+		tok := strings.TrimRight(rawTok, ",;)")
+		tok = strings.TrimLeft(tok, "(")
+		if tok == "" {
+			continue
+		}
+		if looksVersionLike(tok) {
+			if !isValidSemver(tok) {
+				return "", fmt.Errorf("malformed version token %q", tok)
+			}
+			if matched != "" && matched != tok {
+				return "", fmt.Errorf("ambiguous version tokens %q and %q", matched, tok)
+			}
+			matched = tok
+		}
+	}
+	if matched == "" {
+		return "", fmt.Errorf("no valid semver token found in %q", nonEmpty[0])
+	}
+	return matched, nil
+}
+
+func looksVersionLike(tok string) bool {
+	s := tok
+	if strings.HasPrefix(s, "v") || strings.HasPrefix(s, "V") {
+		s = s[1:]
+	}
+	if len(s) == 0 || s[0] < '0' || s[0] > '9' {
+		return false
+	}
+	return strings.Contains(s, ".")
 }
 
 // FindManagedBinaries returns all accessible managed binaries for toolName under
@@ -255,34 +349,46 @@ func ResolveBinary(toolName string, opts ResolveOptions) (string, error) {
 }
 
 func detectBinaryVersionDefault(binaryPath string) (string, error) {
+	var lastErr error
 	for _, arg := range []string{"version", "--version"} {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		out, err := exec.CommandContext(ctx, binaryPath, arg).Output() // #nosec G204,G702 - binaryPath validated via env override/managed dir/LookPath; arg is constant
 		cancel()
 		if err != nil {
+			lastErr = err
 			continue
 		}
-		match := semverExtractPattern.FindStringSubmatch(string(out))
-		if len(match) >= 2 && isValidSemver(match[1]) {
-			return match[1], nil
+		version, parseErr := parseBinaryVersionOutput(string(out))
+		if parseErr != nil {
+			lastErr = parseErr
+			continue
 		}
+		return version, nil
 	}
-	return "", fmt.Errorf("version probe failed or produced no valid semver for %s", binaryPath)
+	if lastErr != nil {
+		return "", fmt.Errorf("version probe failed for %s: %w", binaryPath, lastErr)
+	}
+	return "", fmt.Errorf("version probe failed for %s", binaryPath)
 }
 
-func findToolsConfigPath() string {
+func findToolsConfigPath() (string, error) {
 	dir, err := os.Getwd()
 	if err != nil {
-		return ""
+		return "", fmt.Errorf("failed to resolve working directory: %w", err)
 	}
 	for {
 		candidate := filepath.Join(dir, ".goneat", "tools.yaml")
-		if info, statErr := os.Stat(candidate); statErr == nil && !info.IsDir() {
-			return candidate
+		info, statErr := os.Stat(candidate)
+		if statErr == nil {
+			if !info.IsDir() {
+				return candidate, nil
+			}
+		} else if !os.IsNotExist(statErr) {
+			return "", fmt.Errorf("failed to stat %s: %w", candidate, statErr)
 		}
 		parent := filepath.Dir(dir)
 		if parent == dir {
-			return ""
+			return "", nil
 		}
 		dir = parent
 	}
@@ -290,21 +396,32 @@ func findToolsConfigPath() string {
 
 // MinimumVersionForTool returns the configured minimum_version for toolName from
 // the nearest ancestor .goneat/tools.yaml if present, falling back to embedded
-// foundation defaults.
-func MinimumVersionForTool(toolName string) string {
+// foundation defaults when no repository config defines the tool.
+// Read or parse errors in repository configuration or embedded defaults fail closed
+// and are returned to the caller.
+func MinimumVersionForTool(toolName string) (string, error) {
 	// 1. Repository .goneat/tools.yaml (walking up from cwd)
-	if cfgPath := findToolsConfigPath(); cfgPath != "" {
-		if data, err := os.ReadFile(cfgPath); err == nil { // #nosec G304 - discovered .goneat/tools.yaml in repository ancestry
-			if cfg, parseErr := ParseConfig(data); parseErr == nil {
-				if t, ok := cfg.GetTool(toolName); ok {
-					if v := strings.TrimSpace(t.MinimumVersion); v != "" {
-						return v
-					}
-					if v := strings.TrimSpace(t.MinVersion); v != "" {
-						return v
-					}
-				}
+	cfgPath, err := findToolsConfigPath()
+	if err != nil {
+		return "", err
+	}
+	if cfgPath != "" {
+		data, readErr := os.ReadFile(cfgPath) // #nosec G304 - discovered .goneat/tools.yaml in repository ancestry
+		if readErr != nil {
+			return "", fmt.Errorf("failed to read %s: %w", cfgPath, readErr)
+		}
+		cfg, parseErr := ParseConfig(data)
+		if parseErr != nil {
+			return "", fmt.Errorf("failed to parse %s: %w", cfgPath, parseErr)
+		}
+		if t, ok := cfg.GetTool(toolName); ok {
+			if v := strings.TrimSpace(t.MinimumVersion); v != "" {
+				return v, nil
 			}
+			if v := strings.TrimSpace(t.MinVersion); v != "" {
+				return v, nil
+			}
+			return "", nil
 		}
 	}
 
@@ -312,26 +429,28 @@ func MinimumVersionForTool(toolName string) string {
 	configFS := assets.GetConfigFS()
 	data, err := fs.ReadFile(configFS, "config/tools/foundation-tools-defaults.yaml")
 	if err != nil {
-		return ""
+		return "", fmt.Errorf("failed to read embedded foundation-tools-defaults.yaml: %w", err)
 	}
 	var defaults struct {
-		CoreTools   []Tool `yaml:"core_tools"`
-		GoTools     []Tool `yaml:"go_tools"`
-		PythonTools []Tool `yaml:"python_tools"`
-		JSTools     []Tool `yaml:"js_tools"`
-		RustTools   []Tool `yaml:"rust_tools"`
-		SBOMTools   []Tool `yaml:"sbom_tools"`
-		CICDTools   []Tool `yaml:"cicd_tools"`
+		FoundationTools []Tool `yaml:"foundation_tools"`
+		GoTools         []Tool `yaml:"go_tools"`
+		RustTools       []Tool `yaml:"rust_tools"`
+		PythonTools     []Tool `yaml:"python_tools"`
+		TypeScriptTools []Tool `yaml:"typescript_tools"`
+		SecurityTools   []Tool `yaml:"security_tools"`
+		SBOMTools       []Tool `yaml:"sbom_tools"`
+		CICDTools       []Tool `yaml:"cicd_tools"`
 	}
 	if err := yaml.Unmarshal(data, &defaults); err != nil {
-		return ""
+		return "", fmt.Errorf("failed to parse embedded foundation-tools-defaults.yaml: %w", err)
 	}
 	allGroups := [][]Tool{
-		defaults.CoreTools,
+		defaults.FoundationTools,
 		defaults.GoTools,
-		defaults.PythonTools,
-		defaults.JSTools,
 		defaults.RustTools,
+		defaults.PythonTools,
+		defaults.TypeScriptTools,
+		defaults.SecurityTools,
 		defaults.SBOMTools,
 		defaults.CICDTools,
 	}
@@ -339,13 +458,14 @@ func MinimumVersionForTool(toolName string) string {
 		for _, t := range group {
 			if t.Name == toolName {
 				if v := strings.TrimSpace(t.MinimumVersion); v != "" {
-					return v
+					return v, nil
 				}
 				if v := strings.TrimSpace(t.MinVersion); v != "" {
-					return v
+					return v, nil
 				}
+				return "", nil
 			}
 		}
 	}
-	return ""
+	return "", nil
 }

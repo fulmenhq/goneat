@@ -63,10 +63,14 @@ type SyftInvoker struct {
 }
 
 func NewSyftInvoker() (*SyftInvoker, error) {
+	minVersion, err := tools.MinimumVersionForTool("syft")
+	if err != nil {
+		return nil, fmt.Errorf("failed to load syft minimum version policy: %w", err)
+	}
 	syftPath, err := tools.ResolveBinary("syft", tools.ResolveOptions{
 		EnvOverride:    "GONEAT_TOOL_SYFT",
 		AllowPath:      true,
-		MinimumVersion: tools.MinimumVersionForTool("syft"),
+		MinimumVersion: minVersion,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("syft binary not found: %w", err)
