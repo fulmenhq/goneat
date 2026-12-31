@@ -70,7 +70,7 @@ ordinary JCS preserves array order.
 
 ## Limits and input refusals
 
-Defaults follow canonprims v0.1.5:
+Defaults follow canonprims v0.2.1:
 
 | Flag                   | Default           | Meaning                                                         |
 | ---------------------- | ----------------- | --------------------------------------------------------------- |
