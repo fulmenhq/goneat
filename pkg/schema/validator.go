@@ -125,8 +125,28 @@ func initRegistry() {
 	}
 }
 
+// Resource is an additional schema document admitted for offline $ref
+// resolution, bound to its absolute document URI. Bytes must be exact JSON
+// bytes (including documents without a declared $id); YAML is not accepted
+// for additional resources.
+type Resource struct {
+	URL   string
+	Bytes []byte
+}
+
+// CompileOptions configures offline compilation of a root schema with an
+// explicit base URL and fixed in-memory schema resources.
+type CompileOptions struct {
+	BaseURL   string
+	Resources []Resource
+}
+
 func compileSchemaBytes(schemaBytes []byte, resources []schemaengine.Resource) (*schemaengine.Compiled, error) {
-	c, err := schemarun.Compile(schemaBytes, resources)
+	return compileSchemaBytesWithOptions(schemaBytes, "", resources)
+}
+
+func compileSchemaBytesWithOptions(schemaBytes []byte, baseURL string, resources []schemaengine.Resource) (*schemaengine.Compiled, error) {
+	c, err := schemarun.CompileWithOptions(schemaBytes, baseURL, resources)
 	if err != nil {
 		return nil, fmt.Errorf("failed to load schema: %w", err)
 	}
@@ -135,7 +155,34 @@ func compileSchemaBytes(schemaBytes []byte, resources []schemaengine.Resource) (
 
 // NewValidatorFromBytes compiles schema bytes (JSON or YAML) into a reusable validator.
 func NewValidatorFromBytes(schemaBytes []byte) (*Validator, error) {
-	sch, err := compileSchemaBytes(schemaBytes, nil)
+	return NewValidatorFromBytesWithOptions(schemaBytes, CompileOptions{})
+}
+
+// NewValidatorFromBytesWithOptions compiles schema bytes (JSON or YAML) with
+// optional explicit base URL and admitted JSON resources into a reusable
+// offline validator. Zero options behave like NewValidatorFromBytes.
+//
+// Each resource must use an absolute document URI without a nonempty fragment
+// and exact JSON bytes (including documents without a declared $id). When
+// compilation fails because the closed loader requested an absent document,
+// the returned error wraps an *AdmissionError whose MissingResourceURL method
+// reports the resolved absolute document URI.
+//
+// Compilations are memoized in a shared process-wide cache keyed by root
+// bytes, BaseURL, and resource identities/digests for the lifetime of the
+// process.
+func NewValidatorFromBytesWithOptions(root []byte, opts CompileOptions) (*Validator, error) {
+	var resources []schemaengine.Resource
+	if len(opts.Resources) > 0 {
+		resources = make([]schemaengine.Resource, len(opts.Resources))
+		for i, r := range opts.Resources {
+			resources[i] = schemaengine.Resource{
+				URL:   r.URL,
+				Bytes: r.Bytes,
+			}
+		}
+	}
+	sch, err := compileSchemaBytesWithOptions(root, opts.BaseURL, resources)
 	if err != nil {
 		return nil, err
 	}

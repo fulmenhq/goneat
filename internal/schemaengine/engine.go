@@ -308,7 +308,7 @@ func Compile(root []byte, opts Options) (*Compiled, error) {
 	}
 
 	loader := newClosedLoader()
-	if err := loader.admit(base, rootDoc); err != nil {
+	if err := loader.admitRoot(base, rootDoc, opts.BaseURL != ""); err != nil {
 		return nil, err
 	}
 	for _, r := range opts.Resources {
@@ -333,7 +333,11 @@ func Compile(root []byte, opts Options) (*Compiled, error) {
 		return nil, err
 	}
 
-	adm := &admission{limits: lim}
+	effectiveIDs := make(map[string]string, len(loader.docs))
+	for u := range loader.docs {
+		effectiveIDs[u] = u
+	}
+	adm := &admission{limits: lim, effectiveIDs: effectiveIDs}
 	re := &boundedRegexp{max: lim.MaxPatternBytes}
 	re.compiling.Store(true)
 	defer re.compiling.Store(false)
@@ -356,7 +360,10 @@ func Compile(root []byte, opts Options) (*Compiled, error) {
 			return nil, &AdmissionError{Reason: ReasonLimit,
 				Detail: fmt.Sprintf("a pattern exceeds the limit of %d bytes", lim.MaxPatternBytes)}
 		}
-		return nil, toAdmissionError(err)
+		if adm.err != nil {
+			return nil, adm.err
+		}
+		return nil, toAdmissionError(err, loader.missingURL)
 	}
 	if adm.err != nil {
 		return nil, adm.err

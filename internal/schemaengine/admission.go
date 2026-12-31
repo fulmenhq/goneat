@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"reflect"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync/atomic"
 
@@ -34,6 +35,24 @@ type AdmissionError struct {
 	Location string
 	Detail   string
 	Err      error
+
+	missingResourceURL string
+}
+
+// MissingResourceURL reports the resolved absolute document URI (without
+// fragment) when compilation failed because the closed loader requested an
+// absent document. It returns ("", false) for all other admission failures,
+// including missing local pointers/anchors, malformed or prohibited URIs,
+// invalid bytes, conflicting IDs, limits, and unsupported dialects.
+//
+// The returned URI is unredacted machine input that may contain sensitive
+// query parameters or credentials; callers must not log it verbatim. A
+// reported miss conveys no authorization to fetch the URI.
+func (e *AdmissionError) MissingResourceURL() (string, bool) {
+	if e == nil || e.missingResourceURL == "" {
+		return "", false
+	}
+	return e.missingResourceURL, true
 }
 
 func (e *AdmissionError) Error() string {
@@ -43,17 +62,135 @@ func (e *AdmissionError) Error() string {
 	b.WriteString(")")
 	if e.Location != "" {
 		b.WriteString(" at ")
-		b.WriteString(e.Location)
+		b.WriteString(redactURL(e.Location))
 	}
 	if e.Detail != "" {
 		b.WriteString(": ")
-		b.WriteString(e.Detail)
+		b.WriteString(redactURLsInText(e.Detail))
 	}
 	if e.Err != nil {
 		b.WriteString(": ")
-		b.WriteString(e.Err.Error())
+		b.WriteString(redactedErrText(e.Err, e.missingResourceURL))
 	}
 	return SafeText(b.String())
+}
+
+// redactURL strips userinfo, query, and fragment components from a URI so
+// sensitive tokens or credentials do not appear in diagnostic error text.
+func redactURL(raw string) string {
+	if raw == "" {
+		return ""
+	}
+	if u, err := url.Parse(raw); err == nil && (u.IsAbs() || strings.HasPrefix(raw, "//")) {
+		u.User = nil
+		u.RawQuery = ""
+		u.ForceQuery = false
+		u.Fragment = ""
+		u.RawFragment = ""
+		return u.String()
+	}
+	// Fallback for malformed URLs that may still carry #frag, ?query, or user:pass@.
+	s := raw
+	if i := strings.IndexByte(s, '#'); i >= 0 {
+		s = s[:i]
+	}
+	if i := strings.IndexByte(s, '?'); i >= 0 {
+		s = s[:i]
+	}
+	prefixEnd := -1
+	if sep := strings.Index(s, "://"); sep >= 0 {
+		prefixEnd = sep + 3
+	} else if strings.HasPrefix(s, "//") {
+		prefixEnd = 2
+	}
+	if prefixEnd >= 0 {
+		rest := s[prefixEnd:]
+		slash := strings.IndexByte(rest, '/')
+		authority := rest
+		if slash >= 0 {
+			authority = rest[:slash]
+		}
+		if at := strings.LastIndexByte(authority, '@'); at >= 0 {
+			s = s[:prefixEnd] + rest[at+1:]
+		}
+	}
+	return s
+}
+
+var (
+	quotedTokenRe       = regexp.MustCompile(`"(?:\\.|[^"\\])*"`)
+	singleQuotedTokenRe = regexp.MustCompile(`'(?:\\.|[^'\\])*'`)
+	urlTokenRe          = regexp.MustCompile(`(?:[A-Za-z][A-Za-z0-9+.-]*:|//)[^\s"<>]+`)
+)
+
+func isSchemeAlpha(c byte) bool {
+	return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+}
+
+func isSchemeChar(c byte) bool {
+	return isSchemeAlpha(c) || (c >= '0' && c <= '9') || c == '+' || c == '-' || c == '.'
+}
+
+func looksLikeRedactableURI(s string) bool {
+	if strings.Contains(s, "://") || strings.HasPrefix(s, "//") {
+		return true
+	}
+	if !strings.ContainsAny(s, "?#") {
+		return false
+	}
+	colon := strings.IndexByte(s, ':')
+	if colon <= 0 {
+		return false
+	}
+	for i := 0; i < colon; i++ {
+		if i == 0 && !isSchemeAlpha(s[i]) {
+			return false
+		}
+		if !isSchemeChar(s[i]) {
+			return false
+		}
+	}
+	return true
+}
+
+func redactURLsInText(s string) string {
+	if !strings.ContainsAny(s, ":/?#") {
+		return s
+	}
+	// First redact double- and single-quoted URI literals as atomic spans so
+	// spaces, escaped quotes, or angle brackets inside a query cannot split the token.
+	s = quotedTokenRe.ReplaceAllStringFunc(s, func(q string) string {
+		unq, err := strconv.Unquote(q)
+		if err != nil || (!looksLikeRedactableURI(unq) && !strings.Contains(unq, "?")) {
+			return q
+		}
+		return strconv.Quote(redactURL(unq))
+	})
+	s = singleQuotedTokenRe.ReplaceAllStringFunc(s, func(q string) string {
+		inner := q[1 : len(q)-1]
+		if !looksLikeRedactableURI(inner) && !strings.Contains(inner, "?") {
+			return q
+		}
+		return "'" + redactURL(inner) + "'"
+	})
+	return urlTokenRe.ReplaceAllStringFunc(s, func(tok string) string {
+		if !looksLikeRedactableURI(tok) {
+			return tok
+		}
+		return redactURL(tok)
+	})
+}
+
+func redactedErrText(err error, missingURL string) string {
+	var le *jsonschema.LoadURLError
+	if errors.As(err, &le) {
+		return fmt.Sprintf("loading %q: %s", redactURL(le.URL), redactURLsInText(le.Err.Error()))
+	}
+	msg := err.Error()
+	if missingURL != "" && strings.Contains(msg, missingURL) {
+		msg = strings.ReplaceAll(msg, missingURL, redactURL(missingURL))
+	}
+	return redactURLsInText(msg)
 }
 
 func (e *AdmissionError) Unwrap() error { return e.Err }
@@ -107,8 +244,9 @@ func (l Limits) withDefaults() Limits {
 // admitDocument applies byte and depth budgets, then decodes with exact
 // numbers.
 func admitDocument(name string, data []byte, lim Limits) (any, error) {
+	loc := redactURL(name)
 	if len(data) > lim.MaxSchemaBytes {
-		return nil, &AdmissionError{Reason: ReasonLimit, Location: name,
+		return nil, &AdmissionError{Reason: ReasonLimit, Location: loc,
 			Detail: fmt.Sprintf("%d bytes exceed the limit of %d", len(data), lim.MaxSchemaBytes)}
 	}
 	if err := checkDepth(data, lim.MaxDepth); err != nil {
@@ -116,11 +254,11 @@ func admitDocument(name string, data []byte, lim Limits) (any, error) {
 		if !strings.Contains(err.Error(), "nesting depth exceeds") {
 			reason = ReasonInvalidJSON
 		}
-		return nil, &AdmissionError{Reason: reason, Location: name, Err: err}
+		return nil, &AdmissionError{Reason: reason, Location: loc, Err: err}
 	}
 	doc, err := DecodeJSON(data, 0)
 	if err != nil {
-		return nil, &AdmissionError{Reason: ReasonInvalidJSON, Location: name, Err: err}
+		return nil, &AdmissionError{Reason: ReasonInvalidJSON, Location: loc, Err: err}
 	}
 	return doc, nil
 }
@@ -154,23 +292,119 @@ func checkDepth(data []byte, max int) error {
 func requireAbsoluteURL(s string) error {
 	u, err := url.Parse(s)
 	if err != nil || !u.IsAbs() {
-		return &AdmissionError{Reason: ReasonResource, Location: s, Detail: "resource URL must be absolute"}
+		return &AdmissionError{Reason: ReasonResource, Location: redactURL(s), Detail: "resource URL must be absolute"}
+	}
+	if u.Fragment != "" {
+		return &AdmissionError{Reason: ReasonResource, Location: redactURL(s), Detail: "resource URL must not contain a fragment"}
+	}
+	if u.Opaque == "" {
+		if err := checkRawPath(s); err != nil {
+			return &AdmissionError{Reason: ReasonResource, Location: redactURL(s), Detail: err.Error()}
+		}
+	}
+	if err := checkRFC3986Component(u.RawQuery, "query"); err != nil {
+		return &AdmissionError{Reason: ReasonResource, Location: redactURL(s), Detail: err.Error()}
+	}
+	if err := checkRFC3986Component(u.Opaque, "opaque"); err != nil {
+		return &AdmissionError{Reason: ReasonResource, Location: redactURL(s), Detail: err.Error()}
 	}
 	if strings.EqualFold(u.Scheme, "file") {
-		return &AdmissionError{Reason: ReasonResource, Location: s, Detail: "file URLs are not admitted; pass document bytes"}
+		return &AdmissionError{Reason: ReasonResource, Location: redactURL(s), Detail: "file URLs are not admitted; pass document bytes"}
 	}
 	if isMetaschemaHost(u) {
-		return &AdmissionError{Reason: ReasonResource, Location: s, Detail: "json-schema.org URLs are reserved for the embedded metaschemas"}
+		return &AdmissionError{Reason: ReasonResource, Location: redactURL(s), Detail: "json-schema.org URLs are reserved for the embedded metaschemas"}
 	}
 	return nil
 }
 
+// checkRawPath validates the raw hierarchical path segment of s against
+// RFC 3986 pchar / "/" so brackets, braces, or spaces in paths are rejected.
+func checkRawPath(s string) error {
+	// Trim query and fragment.
+	p := s
+	if i := strings.IndexAny(p, "?#"); i >= 0 {
+		p = p[:i]
+	}
+	// Strip scheme and optional //authority.
+	if sep := strings.Index(p, "://"); sep >= 0 {
+		rest := p[sep+3:]
+		slash := strings.IndexByte(rest, '/')
+		if slash < 0 {
+			return nil
+		}
+		p = rest[slash:]
+	} else if colon := strings.IndexByte(p, ':'); colon >= 0 {
+		p = p[colon+1:]
+	}
+	return checkRFC3986Component(p, "path")
+}
+
+// checkRFC3986Component validates that s contains only RFC 3986 query/opaque
+// characters (unreserved / pct-encoded / sub-delims / ":" / "@" / "/" / "?").
+func checkRFC3986Component(s, kind string) error {
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c == '%' {
+			if i+2 >= len(s) || !isHexDigit(s[i+1]) || !isHexDigit(s[i+2]) {
+				return fmt.Errorf("resource URL contains malformed percent-encoding in %s", kind)
+			}
+			i += 2
+			continue
+		}
+		if !isRFC3986QueryChar(c) {
+			return fmt.Errorf("resource URL contains invalid %s characters", kind)
+		}
+	}
+	return nil
+}
+
+func isRFC3986QueryChar(c byte) bool {
+	if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') {
+		return true
+	}
+	switch c {
+	case '-', '.', '_', '~', '!', '$', '&', '\'', '(', ')', '*', '+', ',', ';', '=', ':', '@', '/', '?':
+		return true
+	}
+	return false
+}
+
+func isHexDigit(c byte) bool {
+	return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')
+}
+
 func isMetaschemaHost(u *url.URL) bool {
-	return strings.EqualFold(u.Host, "json-schema.org")
+	host := strings.TrimSuffix(strings.ToLower(u.Hostname()), ".")
+	return host == "json-schema.org"
 }
 
 func stripEmptyFragment(s string) string {
 	return strings.TrimSuffix(s, "#")
+}
+
+func stripFragment(s string) string {
+	if base, _, ok := strings.Cut(s, "#"); ok {
+		return base
+	}
+	return s
+}
+
+// normalizeDocumentURL canonicalizes an absolute document URI (without
+// fragment) to match jsonschema/v6 reference resolution (lowercase scheme and
+// net/url.ResolveReference normalization).
+func normalizeDocumentURL(s string) string {
+	s = stripEmptyFragment(s)
+	u, err := url.Parse(s)
+	if err != nil || !u.IsAbs() {
+		return s
+	}
+	u.Scheme = strings.ToLower(u.Scheme)
+	u.Fragment = ""
+	u.RawFragment = ""
+	if u.Opaque == "" {
+		u = u.ResolveReference(&url.URL{})
+	}
+	return u.String()
 }
 
 // declaredID returns the top-level $id (or draft-04 id) of a document.
@@ -199,26 +433,28 @@ func isDraft4(obj map[string]any) bool {
 // $id must agree with an explicit BaseURL; with neither, a content-addressed
 // base URL is used.
 func rootBase(doc any, raw []byte, explicit string) (string, error) {
-	id, hasID := declaredID(doc)
-	if hasID {
-		u, err := url.Parse(id)
-		if err == nil && u.IsAbs() {
-			id = stripEmptyFragment(id)
-			if explicit != "" && stripEmptyFragment(explicit) != id {
-				return "", &AdmissionError{Reason: ReasonResource, Location: explicit,
-					Detail: fmt.Sprintf("root $id \"%s\" conflicts with the base URL", id)}
-			}
-			if err := requireAbsoluteURL(id); err != nil {
-				return "", err
-			}
-			return id, nil
-		}
-	}
 	if explicit != "" {
 		if err := requireAbsoluteURL(explicit); err != nil {
 			return "", err
 		}
-		return stripEmptyFragment(explicit), nil
+	}
+	id, hasID := declaredID(doc)
+	if hasID {
+		u, err := url.Parse(id)
+		if err == nil && u.IsAbs() {
+			if err := requireAbsoluteURL(id); err != nil {
+				return "", err
+			}
+			normID := normalizeDocumentURL(id)
+			if explicit != "" && normalizeDocumentURL(explicit) != normID {
+				return "", &AdmissionError{Reason: ReasonResource, Location: redactURL(explicit),
+					Detail: fmt.Sprintf("root $id \"%s\" conflicts with the base URL", redactURL(normID))}
+			}
+			return normID, nil
+		}
+	}
+	if explicit != "" {
+		return normalizeDocumentURL(explicit), nil
 	}
 	return contentBaseURL(raw), nil
 }
@@ -275,11 +511,11 @@ func checkDialectDecl(raw any, loc string) (dialect, source string, err error) {
 	u, perr := url.Parse(s)
 	if perr != nil || !u.IsAbs() {
 		return "", "", &AdmissionError{Reason: ReasonDialect, Location: loc,
-			Detail: fmt.Sprintf("\"%s\" is not an absolute dialect URI", s)}
+			Detail: fmt.Sprintf("\"%s\" is not an absolute dialect URI", redactURL(s))}
 	}
 	if isMetaschemaHost(u) {
 		return "", "", &AdmissionError{Reason: ReasonDialect, Location: loc,
-			Detail: fmt.Sprintf("\"%s\" is not a recognised JSON Schema dialect", s)}
+			Detail: fmt.Sprintf("\"%s\" is not a recognised JSON Schema dialect", redactURL(s))}
 	}
 	// A custom metaschema: it must be an admitted resource (whose own
 	// $schema is checked on admission), and the engine enforces its
@@ -290,27 +526,46 @@ func checkDialectDecl(raw any, loc string) (dialect, source string, err error) {
 // closedLoader serves only admitted documents. The engine serves its own
 // embedded draft metaschemas before consulting the loader.
 type closedLoader struct {
-	docs map[string]any
+	docs       map[string]any
+	missingURL string
 }
 
 func newClosedLoader() *closedLoader { return &closedLoader{docs: map[string]any{}} }
 
 func (l *closedLoader) admit(u string, doc any) error {
-	u = stripEmptyFragment(u)
+	return l.admitDoc(u, doc, true)
+}
+
+func (l *closedLoader) admitRoot(u string, doc any, explicitBase bool) error {
+	return l.admitDoc(u, doc, explicitBase)
+}
+
+func (l *closedLoader) admitDoc(u string, doc any, checkRelativeID bool) error {
+	u = normalizeDocumentURL(u)
 	if _, dup := l.docs[u]; dup {
-		return &AdmissionError{Reason: ReasonResource, Location: u, Detail: "resource admitted twice"}
+		return &AdmissionError{Reason: ReasonResource, Location: redactURL(u), Detail: "resource admitted twice"}
 	}
 	if obj, ok := doc.(map[string]any); ok {
 		if raw, present := obj["$schema"]; present {
-			if _, _, err := checkDialectDecl(raw, u+"#/$schema"); err != nil {
+			if _, _, err := checkDialectDecl(raw, redactURL(u)+"#/$schema"); err != nil {
 				return err
 			}
 		}
 	}
 	if id, ok := declaredID(doc); ok {
-		if pu, err := url.Parse(id); err == nil && pu.IsAbs() && stripEmptyFragment(id) != u {
-			return &AdmissionError{Reason: ReasonResource, Location: u,
-				Detail: fmt.Sprintf("resource declares $id \"%s\"", id)}
+		if pu, err := url.Parse(id); err == nil {
+			var resolved string
+			if pu.IsAbs() {
+				resolved = normalizeDocumentURL(id)
+			} else if checkRelativeID && !strings.HasPrefix(id, "#") {
+				if baseU, berr := url.Parse(u); berr == nil && baseU.Opaque == "" {
+					resolved = normalizeDocumentURL(baseU.ResolveReference(pu).String())
+				}
+			}
+			if resolved != "" && resolved != u {
+				return &AdmissionError{Reason: ReasonResource, Location: redactURL(u),
+					Detail: fmt.Sprintf("resource declares $id %q", redactURL(id))}
+			}
 		}
 	}
 	l.docs[u] = doc
@@ -320,8 +575,12 @@ func (l *closedLoader) admit(u string, doc any) error {
 var errNotAdmitted = errors.New("reference is not in the admitted resource set")
 
 func (l *closedLoader) Load(u string) (any, error) {
-	if doc, ok := l.docs[stripEmptyFragment(u)]; ok {
+	if doc, ok := l.docs[normalizeDocumentURL(u)]; ok {
 		return doc, nil
+	}
+	docURL := stripFragment(u)
+	if l.missingURL == "" && requireAbsoluteURL(docURL) == nil {
+		l.missingURL = normalizeDocumentURL(docURL)
 	}
 	return nil, errNotAdmitted
 }
@@ -330,9 +589,10 @@ func (l *closedLoader) Load(u string) (any, error) {
 // schema object it compiles, including reference targets, so the checks see
 // exactly the executable schema locations of each dialect.
 type admission struct {
-	limits Limits
-	nodes  int
-	err    *AdmissionError
+	limits       Limits
+	nodes        int
+	err          *AdmissionError
+	effectiveIDs map[string]string // normalized effective resource URI -> owning normalized document URI
 }
 
 const admissionVocabURL = "urn:goneat:vocab:admission"
@@ -383,10 +643,30 @@ func (a *admission) compile(ctx *jsonschema.CompilerContext, obj map[string]any)
 		}
 		if bu, err := url.Parse(base); err != nil || bu.Opaque != "" {
 			return a.fail(&AdmissionError{Reason: ReasonUnresolvedRef,
-				Detail: fmt.Sprintf("relative %s \"%s\" cannot be resolved against opaque base \"%s\"", kw, ref, base)})
+				Detail: fmt.Sprintf("relative %s %q cannot be resolved against opaque base %q", kw, redactURL(ref), redactURL(base))})
 		}
 	}
 	embedded := inEmbeddedMetaschema(ctx)
+	// Reject nested or relative $id declarations whose effective resolved
+	// identity collides with an admitted document (root or resource) or with
+	// another document's effective resource identity.
+	if !embedded && a.effectiveIDs != nil {
+		doc, okDoc := documentURL(ctx)
+		base, okBase := resourceBase(ctx)
+		if !okDoc || !okBase {
+			return a.fail(&AdmissionError{Reason: ReasonUnsupportedOption,
+				Detail: "cannot determine schema document or resource identity"})
+		}
+		normDoc := normalizeDocumentURL(doc)
+		normBase := normalizeDocumentURL(base)
+		if normBase != "" && normBase != normDoc {
+			if owner, exists := a.effectiveIDs[normBase]; exists && owner != normDoc {
+				return a.fail(&AdmissionError{Reason: ReasonResource, Location: redactURL(normBase),
+					Detail: "effective schema $id conflicts with another admitted resource"})
+			}
+			a.effectiveIDs[normBase] = normDoc
+		}
+	}
 	// json-schema.org identities belong to the embedded metaschemas. A user
 	// schema may not claim one with a nested $id (or draft-04 id).
 	if !embedded {
@@ -396,7 +676,7 @@ func (a *admission) compile(ctx *jsonschema.CompilerContext, obj map[string]any)
 				continue
 			}
 			if u, err := url.Parse(id); err == nil && isMetaschemaHost(u) {
-				return a.fail(&AdmissionError{Reason: ReasonResource, Location: id,
+				return a.fail(&AdmissionError{Reason: ReasonResource, Location: redactURL(id),
 					Detail: "json-schema.org URLs are reserved for the embedded metaschemas"})
 			}
 		}
@@ -524,8 +804,10 @@ func (b *boundedRegexp) engine(s string) (jsonschema.Regexp, error) {
 	return regexp.Compile(s)
 }
 
-// toAdmissionError classifies engine compile errors.
-func toAdmissionError(err error) error {
+// toAdmissionError classifies engine compile errors. missingURL is the first
+// admissible absent document URI observed by the closed loader during this
+// compilation, if any.
+func toAdmissionError(err error, missingURL string) error {
 	var ae *AdmissionError
 	if errors.As(err, &ae) {
 		return ae
@@ -548,5 +830,12 @@ func toAdmissionError(err error) error {
 	if errors.As(err, &ud) || errors.As(err, &uv) {
 		reason = ReasonDialect
 	}
-	return &AdmissionError{Reason: reason, Err: err}
+	if missingURL != "" && reason == ReasonInvalidSchema {
+		reason = ReasonUnresolvedRef
+	}
+	out := &AdmissionError{Reason: reason, Err: err}
+	if missingURL != "" && reason == ReasonUnresolvedRef {
+		out.missingResourceURL = missingURL
+	}
+	return out
 }
