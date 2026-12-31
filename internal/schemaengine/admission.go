@@ -34,6 +34,20 @@ type AdmissionError struct {
 	Location string
 	Detail   string
 	Err      error
+
+	missingResourceURL string
+}
+
+// MissingResourceURL reports the resolved absolute document URI (without
+// fragment) when compilation failed because the closed loader requested an
+// absent document. It returns ("", false) for all other admission failures,
+// including missing local pointers/anchors, malformed or prohibited URIs,
+// invalid bytes, conflicting IDs, limits, and unsupported dialects.
+func (e *AdmissionError) MissingResourceURL() (string, bool) {
+	if e == nil || e.missingResourceURL == "" {
+		return "", false
+	}
+	return e.missingResourceURL, true
 }
 
 func (e *AdmissionError) Error() string {
@@ -156,6 +170,9 @@ func requireAbsoluteURL(s string) error {
 	if err != nil || !u.IsAbs() {
 		return &AdmissionError{Reason: ReasonResource, Location: s, Detail: "resource URL must be absolute"}
 	}
+	if u.Fragment != "" {
+		return &AdmissionError{Reason: ReasonResource, Location: s, Detail: "resource URL must not contain a fragment"}
+	}
 	if strings.EqualFold(u.Scheme, "file") {
 		return &AdmissionError{Reason: ReasonResource, Location: s, Detail: "file URLs are not admitted; pass document bytes"}
 	}
@@ -171,6 +188,13 @@ func isMetaschemaHost(u *url.URL) bool {
 
 func stripEmptyFragment(s string) string {
 	return strings.TrimSuffix(s, "#")
+}
+
+func stripFragment(s string) string {
+	if base, _, ok := strings.Cut(s, "#"); ok {
+		return base
+	}
+	return s
 }
 
 // declaredID returns the top-level $id (or draft-04 id) of a document.
@@ -199,25 +223,27 @@ func isDraft4(obj map[string]any) bool {
 // $id must agree with an explicit BaseURL; with neither, a content-addressed
 // base URL is used.
 func rootBase(doc any, raw []byte, explicit string) (string, error) {
+	if explicit != "" {
+		if err := requireAbsoluteURL(explicit); err != nil {
+			return "", err
+		}
+	}
 	id, hasID := declaredID(doc)
 	if hasID {
 		u, err := url.Parse(id)
 		if err == nil && u.IsAbs() {
+			if err := requireAbsoluteURL(id); err != nil {
+				return "", err
+			}
 			id = stripEmptyFragment(id)
 			if explicit != "" && stripEmptyFragment(explicit) != id {
 				return "", &AdmissionError{Reason: ReasonResource, Location: explicit,
 					Detail: fmt.Sprintf("root $id \"%s\" conflicts with the base URL", id)}
 			}
-			if err := requireAbsoluteURL(id); err != nil {
-				return "", err
-			}
 			return id, nil
 		}
 	}
 	if explicit != "" {
-		if err := requireAbsoluteURL(explicit); err != nil {
-			return "", err
-		}
 		return stripEmptyFragment(explicit), nil
 	}
 	return contentBaseURL(raw), nil
@@ -290,7 +316,8 @@ func checkDialectDecl(raw any, loc string) (dialect, source string, err error) {
 // closedLoader serves only admitted documents. The engine serves its own
 // embedded draft metaschemas before consulting the loader.
 type closedLoader struct {
-	docs map[string]any
+	docs       map[string]any
+	missingURL string
 }
 
 func newClosedLoader() *closedLoader { return &closedLoader{docs: map[string]any{}} }
@@ -322,6 +349,10 @@ var errNotAdmitted = errors.New("reference is not in the admitted resource set")
 func (l *closedLoader) Load(u string) (any, error) {
 	if doc, ok := l.docs[stripEmptyFragment(u)]; ok {
 		return doc, nil
+	}
+	docURL := stripFragment(u)
+	if l.missingURL == "" && requireAbsoluteURL(docURL) == nil {
+		l.missingURL = docURL
 	}
 	return nil, errNotAdmitted
 }
@@ -524,8 +555,10 @@ func (b *boundedRegexp) engine(s string) (jsonschema.Regexp, error) {
 	return regexp.Compile(s)
 }
 
-// toAdmissionError classifies engine compile errors.
-func toAdmissionError(err error) error {
+// toAdmissionError classifies engine compile errors. missingURL is the first
+// admissible absent document URI observed by the closed loader during this
+// compilation, if any.
+func toAdmissionError(err error, missingURL string) error {
 	var ae *AdmissionError
 	if errors.As(err, &ae) {
 		return ae
@@ -548,5 +581,12 @@ func toAdmissionError(err error) error {
 	if errors.As(err, &ud) || errors.As(err, &uv) {
 		reason = ReasonDialect
 	}
-	return &AdmissionError{Reason: reason, Err: err}
+	if missingURL != "" && reason == ReasonInvalidSchema {
+		reason = ReasonUnresolvedRef
+	}
+	out := &AdmissionError{Reason: reason, Err: err}
+	if missingURL != "" && reason == ReasonUnresolvedRef {
+		out.missingResourceURL = missingURL
+	}
+	return out
 }

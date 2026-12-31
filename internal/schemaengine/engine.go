@@ -356,7 +356,7 @@ func Compile(root []byte, opts Options) (*Compiled, error) {
 			return nil, &AdmissionError{Reason: ReasonLimit,
 				Detail: fmt.Sprintf("a pattern exceeds the limit of %d bytes", lim.MaxPatternBytes)}
 		}
-		return nil, toAdmissionError(err)
+		return nil, toAdmissionError(err, loader.missingURL)
 	}
 	if adm.err != nil {
 		return nil, adm.err

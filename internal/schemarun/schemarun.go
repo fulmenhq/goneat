@@ -61,11 +61,22 @@ func DeclaredID(schemaJSON []byte) string {
 // resources through the shared cache. Admission failures are returned as
 // *schemaengine.AdmissionError (possibly wrapped).
 func Compile(src []byte, resources []schemaengine.Resource) (*schemaengine.Compiled, error) {
+	return CompileWithOptions(src, "", resources)
+}
+
+// CompileWithOptions admits and compiles a schema (JSON or YAML) with an
+// explicit base URL and admitted JSON resources through the shared cache.
+// Admission failures are returned as *schemaengine.AdmissionError (possibly
+// wrapped).
+func CompileWithOptions(src []byte, baseURL string, resources []schemaengine.Resource) (*schemaengine.Compiled, error) {
 	root, err := SchemaJSON(src)
 	if err != nil {
 		return nil, &schemaengine.AdmissionError{Reason: schemaengine.ReasonInvalidJSON, Detail: "schema is not valid YAML or JSON", Err: err}
 	}
-	return cache.Get(root, schemaengine.Options{Resources: resources})
+	return cache.Get(root, schemaengine.Options{
+		BaseURL:   baseURL,
+		Resources: resources,
+	})
 }
 
 // metaschemaURLs are the dialect identities the engine embeds.

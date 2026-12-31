@@ -1,0 +1,616 @@
+package schema_test
+
+import (
+	"bytes"
+	"errors"
+	"fmt"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/fulmenhq/goneat/pkg/schema"
+)
+
+func assertMissingURL(t *testing.T, err error, wantURL string) {
+	t.Helper()
+	if err == nil {
+		t.Fatalf("expected error with missing URL %q, got nil", wantURL)
+	}
+	var ae *schema.AdmissionError
+	if !errors.As(err, &ae) {
+		t.Fatalf("expected *schema.AdmissionError, got %T: %v", err, err)
+	}
+	got, ok := ae.MissingResourceURL()
+	if !ok || got != wantURL {
+		t.Fatalf("MissingResourceURL() = (%q, %v), want (%q, true) [reason=%s]", got, ok, wantURL, ae.Reason)
+	}
+}
+
+func assertNoMissingURL(t *testing.T, err error) {
+	t.Helper()
+	if err == nil {
+		t.Fatal("expected error, got nil")
+	}
+	var ae *schema.AdmissionError
+	if !errors.As(err, &ae) {
+		t.Fatalf("expected *schema.AdmissionError, got %T: %v", err, err)
+	}
+	if got, ok := ae.MissingResourceURL(); ok || got != "" {
+		t.Fatalf("MissingResourceURL() = (%q, %v), want (\"\", false) [reason=%s]", got, ok, ae.Reason)
+	}
+}
+
+func TestNewValidatorFromBytesWithOptions_ZeroOptionsAndYAMLRoot(t *testing.T) {
+	yamlRoot := []byte("type: object\nrequired:\n  - count\nproperties:\n  count:\n    type: integer\n")
+	v, err := schema.NewValidatorFromBytesWithOptions(yamlRoot, schema.CompileOptions{})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	res, err := v.Validate(map[string]any{"count": 3})
+	if err != nil || !res.Valid {
+		t.Fatalf("expected valid, got valid=%v err=%v", res.Valid, err)
+	}
+	if res.Dialect != "draft-07" || res.DialectSource != "defaulted" {
+		t.Fatalf("unexpected dialect: %s (%s)", res.Dialect, res.DialectSource)
+	}
+	bad, err := v.Validate(map[string]any{"count": "three"})
+	if err != nil || bad.Valid {
+		t.Fatalf("expected invalid, got valid=%v err=%v", bad.Valid, err)
+	}
+}
+
+func TestNewValidatorFromBytesWithOptions_TransitiveAndNestedIDMiss(t *testing.T) {
+	t.Run("transitive relative miss from second base", func(t *testing.T) {
+		root := []byte(`{"$ref":"sub/mid.json#/$defs/item"}`)
+		mid := []byte(`{"$defs":{"item":{"$ref":"leaf.json#/$defs/num"}}}`)
+		_, err := schema.NewValidatorFromBytesWithOptions(root, schema.CompileOptions{
+			BaseURL: "https://example.invalid/a/root.json",
+			Resources: []schema.Resource{
+				{URL: "https://example.invalid/a/sub/mid.json", Bytes: mid},
+			},
+		})
+		assertMissingURL(t, err, "https://example.invalid/a/sub/leaf.json")
+
+		// Supplying leaf completes compilation.
+		leaf := []byte(`{"$defs":{"num":{"type":"integer"}}}`)
+		v, err := schema.NewValidatorFromBytesWithOptions(root, schema.CompileOptions{
+			BaseURL: "https://example.invalid/a/root.json",
+			Resources: []schema.Resource{
+				{URL: "https://example.invalid/a/sub/mid.json", Bytes: mid},
+				{URL: "https://example.invalid/a/sub/leaf.json", Bytes: leaf},
+			},
+		})
+		if err != nil {
+			t.Fatalf("compile failed: %v", err)
+		}
+		if res, err := v.Validate(42); err != nil || !res.Valid {
+			t.Fatalf("expected 42 valid, got %v %v", res, err)
+		}
+		if res, err := v.Validate("42"); err != nil || res.Valid {
+			t.Fatalf("expected \"42\" invalid, got %v %v", res, err)
+		}
+	})
+
+	t.Run("nested $id shifts active base", func(t *testing.T) {
+		root := []byte(`{
+			"$schema": "https://json-schema.org/draft/2020-12/schema",
+			"$defs": {
+				"scoped": {
+					"$id": "https://other.invalid/ns/sub.json",
+					"$ref": "leaf.json#/$defs/str"
+				}
+			},
+			"$ref": "#/$defs/scoped"
+		}`)
+		_, err := schema.NewValidatorFromBytesWithOptions(root, schema.CompileOptions{
+			BaseURL: "https://example.invalid/root.json",
+		})
+		assertMissingURL(t, err, "https://other.invalid/ns/leaf.json")
+
+		v, err := schema.NewValidatorFromBytesWithOptions(root, schema.CompileOptions{
+			BaseURL: "https://example.invalid/root.json",
+			Resources: []schema.Resource{
+				{URL: "https://other.invalid/ns/leaf.json", Bytes: []byte(`{"$defs":{"str":{"type":"string"}}}`)},
+			},
+		})
+		if err != nil {
+			t.Fatalf("compile failed: %v", err)
+		}
+		if res, err := v.Validate("ok"); err != nil || !res.Valid {
+			t.Fatalf("expected valid, got %v %v", res, err)
+		}
+	})
+}
+
+func TestNewValidatorFromBytesWithOptions_NonMissingErrors(t *testing.T) {
+	t.Run("missing local pointer", func(t *testing.T) {
+		_, err := schema.NewValidatorFromBytesWithOptions(
+			[]byte(`{"$ref":"#/definitions/absent"}`),
+			schema.CompileOptions{BaseURL: "https://example.invalid/root.json"},
+		)
+		assertNoMissingURL(t, err)
+	})
+
+	t.Run("missing local anchor", func(t *testing.T) {
+		_, err := schema.NewValidatorFromBytesWithOptions(
+			[]byte(`{"$schema":"https://json-schema.org/draft/2020-12/schema","$ref":"#missingAnchor"}`),
+			schema.CompileOptions{BaseURL: "https://example.invalid/root.json"},
+		)
+		assertNoMissingURL(t, err)
+	})
+
+	t.Run("literal $ref in examples and instance triggers no resource request", func(t *testing.T) {
+		root := []byte(`{
+			"$schema": "https://json-schema.org/draft/2020-12/schema",
+			"type": "object",
+			"examples": [{"$ref": "https://example.invalid/never-requested.json"}],
+			"properties": {"$ref": {"type": "string"}}
+		}`)
+		v, err := schema.NewValidatorFromBytesWithOptions(root, schema.CompileOptions{
+			BaseURL: "https://example.invalid/root.json",
+		})
+		if err != nil {
+			t.Fatalf("unexpected compile error: %v", err)
+		}
+		res, err := v.Validate(map[string]any{"$ref": "https://example.invalid/also-never-requested.json"})
+		if err != nil || !res.Valid {
+			t.Fatalf("expected valid, got %v %v", res, err)
+		}
+	})
+
+	t.Run("prohibited file URL in ref", func(t *testing.T) {
+		_, err := schema.NewValidatorFromBytesWithOptions(
+			[]byte(`{"$ref":"file:///etc/passwd"}`),
+			schema.CompileOptions{BaseURL: "https://example.invalid/root.json"},
+		)
+		assertNoMissingURL(t, err)
+	})
+
+	t.Run("prohibited json-schema.org URL in ref", func(t *testing.T) {
+		_, err := schema.NewValidatorFromBytesWithOptions(
+			[]byte(`{"$ref":"https://json-schema.org/does-not-exist"}`),
+			schema.CompileOptions{BaseURL: "https://example.invalid/root.json"},
+		)
+		assertNoMissingURL(t, err)
+	})
+
+	t.Run("unsupported dialect", func(t *testing.T) {
+		_, err := schema.NewValidatorFromBytesWithOptions(
+			[]byte(`{"$schema":"http://json-schema.org/draft-03/schema#","type":"string"}`),
+			schema.CompileOptions{BaseURL: "https://example.invalid/root.json"},
+		)
+		assertNoMissingURL(t, err)
+	})
+
+	t.Run("unknown format", func(t *testing.T) {
+		_, err := schema.NewValidatorFromBytesWithOptions(
+			[]byte(`{"type":"string","format":"nonexistent-custom-format"}`),
+			schema.CompileOptions{BaseURL: "https://example.invalid/root.json"},
+		)
+		assertNoMissingURL(t, err)
+	})
+}
+
+func TestNewValidatorFromBytesWithOptions_RefusalsAndOrderIndependence(t *testing.T) {
+	validDoc := []byte(`{"type":"string"}`)
+	otherDoc := []byte(`{"type":"integer"}`)
+
+	cases := []struct {
+		name string
+		root []byte
+		opts schema.CompileOptions
+	}{
+		{
+			name: "relative resource URL",
+			root: validDoc,
+			opts: schema.CompileOptions{
+				BaseURL:   "https://example.invalid/root.json",
+				Resources: []schema.Resource{{URL: "defs.json", Bytes: otherDoc}},
+			},
+		},
+		{
+			name: "relative base URL",
+			root: validDoc,
+			opts: schema.CompileOptions{BaseURL: "root.json"},
+		},
+		{
+			name: "nonempty fragment in resource URL",
+			root: validDoc,
+			opts: schema.CompileOptions{
+				BaseURL:   "https://example.invalid/root.json",
+				Resources: []schema.Resource{{URL: "https://example.invalid/defs.json#frag", Bytes: otherDoc}},
+			},
+		},
+		{
+			name: "nonempty fragment in base URL",
+			root: validDoc,
+			opts: schema.CompileOptions{BaseURL: "https://example.invalid/root.json#frag"},
+		},
+		{
+			name: "file URL in base",
+			root: validDoc,
+			opts: schema.CompileOptions{BaseURL: "file:///tmp/root.json"},
+		},
+		{
+			name: "file URL in resource",
+			root: validDoc,
+			opts: schema.CompileOptions{
+				BaseURL:   "https://example.invalid/root.json",
+				Resources: []schema.Resource{{URL: "file:///tmp/defs.json", Bytes: otherDoc}},
+			},
+		},
+		{
+			name: "duplicate resource key forward",
+			root: validDoc,
+			opts: schema.CompileOptions{
+				BaseURL: "https://example.invalid/root.json",
+				Resources: []schema.Resource{
+					{URL: "https://example.invalid/dup.json", Bytes: validDoc},
+					{URL: "https://example.invalid/dup.json", Bytes: otherDoc},
+				},
+			},
+		},
+		{
+			name: "duplicate resource key reversed",
+			root: validDoc,
+			opts: schema.CompileOptions{
+				BaseURL: "https://example.invalid/root.json",
+				Resources: []schema.Resource{
+					{URL: "https://example.invalid/dup.json", Bytes: otherDoc},
+					{URL: "https://example.invalid/dup.json", Bytes: validDoc},
+				},
+			},
+		},
+		{
+			name: "duplicate resource key via empty fragment forward",
+			root: validDoc,
+			opts: schema.CompileOptions{
+				BaseURL: "https://example.invalid/root.json",
+				Resources: []schema.Resource{
+					{URL: "https://example.invalid/dup.json", Bytes: validDoc},
+					{URL: "https://example.invalid/dup.json#", Bytes: otherDoc},
+				},
+			},
+		},
+		{
+			name: "duplicate resource key via empty fragment reversed",
+			root: validDoc,
+			opts: schema.CompileOptions{
+				BaseURL: "https://example.invalid/root.json",
+				Resources: []schema.Resource{
+					{URL: "https://example.invalid/dup.json#", Bytes: otherDoc},
+					{URL: "https://example.invalid/dup.json", Bytes: validDoc},
+				},
+			},
+		},
+		{
+			name: "root collision with resource",
+			root: validDoc,
+			opts: schema.CompileOptions{
+				BaseURL:   "https://example.invalid/root.json",
+				Resources: []schema.Resource{{URL: "https://example.invalid/root.json", Bytes: otherDoc}},
+			},
+		},
+		{
+			name: "root $id conflicts with BaseURL",
+			root: []byte(`{"$id":"https://example.invalid/a.json","type":"string"}`),
+			opts: schema.CompileOptions{BaseURL: "https://example.invalid/b.json"},
+		},
+		{
+			name: "draft-04 root id conflicts with BaseURL",
+			root: []byte(`{"$schema":"http://json-schema.org/draft-04/schema#","id":"https://example.invalid/a.json","type":"string"}`),
+			opts: schema.CompileOptions{BaseURL: "https://example.invalid/b.json"},
+		},
+		{
+			name: "resource declared $id conflicts with resource URL",
+			root: validDoc,
+			opts: schema.CompileOptions{
+				BaseURL: "https://example.invalid/root.json",
+				Resources: []schema.Resource{
+					{URL: "https://example.invalid/a.json", Bytes: []byte(`{"$id":"https://example.invalid/b.json","type":"integer"}`)},
+				},
+			},
+		},
+		{
+			name: "replace embedded draft resource first",
+			root: validDoc,
+			opts: schema.CompileOptions{
+				BaseURL: "https://example.invalid/root.json",
+				Resources: []schema.Resource{
+					{URL: "https://json-schema.org/draft/2020-12/schema", Bytes: validDoc},
+					{URL: "https://example.invalid/ok.json", Bytes: otherDoc},
+				},
+			},
+		},
+		{
+			name: "replace embedded draft resource second",
+			root: validDoc,
+			opts: schema.CompileOptions{
+				BaseURL: "https://example.invalid/root.json",
+				Resources: []schema.Resource{
+					{URL: "https://example.invalid/ok.json", Bytes: otherDoc},
+					{URL: "https://json-schema.org/draft/2020-12/schema", Bytes: validDoc},
+				},
+			},
+		},
+		{
+			name: "YAML bytes rejected for additional resource",
+			root: validDoc,
+			opts: schema.CompileOptions{
+				BaseURL: "https://example.invalid/root.json",
+				Resources: []schema.Resource{
+					{URL: "https://example.invalid/defs.json", Bytes: []byte("type: integer\n")},
+				},
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := schema.NewValidatorFromBytesWithOptions(tc.root, tc.opts)
+			assertNoMissingURL(t, err)
+		})
+	}
+}
+
+func TestNewValidatorFromBytesWithOptions_EmptyFragmentNormalizationAndDraft04(t *testing.T) {
+	// Empty fragment on BaseURL matches root $id without fragment, and vice versa.
+	root := []byte(`{"$schema":"http://json-schema.org/draft-04/schema#","id":"https://example.invalid/d4/root.json#","$ref":"defs.json#/definitions/n"}`)
+	defs := []byte(`{"$schema":"http://json-schema.org/draft-04/schema#","id":"https://example.invalid/d4/defs.json#","definitions":{"n":{"type":"integer"}}}`)
+	v, err := schema.NewValidatorFromBytesWithOptions(root, schema.CompileOptions{
+		BaseURL: "https://example.invalid/d4/root.json",
+		Resources: []schema.Resource{
+			{URL: "https://example.invalid/d4/defs.json#", Bytes: defs},
+		},
+	})
+	if err != nil {
+		t.Fatalf("compile failed: %v", err)
+	}
+	if res, err := v.Validate(10); err != nil || !res.Valid {
+		t.Fatalf("expected valid, got %v %v", res, err)
+	}
+	if res, err := v.Validate("10"); err != nil || res.Valid {
+		t.Fatalf("expected invalid, got %v %v", res, err)
+	}
+}
+
+func TestNewValidatorFromBytesWithOptions_MutationIsolationAndConcurrency(t *testing.T) {
+	root := []byte(`{"$ref":"defs.json#/definitions/v"}`)
+	defs := []byte(`{"definitions":{"v":{"type":"integer"}}}`)
+	resSlice := []schema.Resource{
+		{URL: "https://example.invalid/mut/defs.json", Bytes: defs},
+	}
+
+	v1, err := schema.NewValidatorFromBytesWithOptions(root, schema.CompileOptions{
+		BaseURL:   "https://example.invalid/mut/root.json",
+		Resources: resSlice,
+	})
+	if err != nil {
+		t.Fatalf("compile v1 failed: %v", err)
+	}
+
+	// Mutate caller buffers and slice after construction.
+	copy(root, strings.Repeat(" ", len(root)))
+	copy(defs, strings.Repeat(" ", len(defs)))
+	resSlice[0] = schema.Resource{URL: "https://example.invalid/corrupted.json", Bytes: []byte(`{}`)}
+
+	if res, err := v1.Validate(9); err != nil || !res.Valid {
+		t.Fatalf("v1 affected by caller mutation: %v %v", res, err)
+	}
+	if res, err := v1.Validate("9"); err != nil || res.Valid {
+		t.Fatalf("v1 affected by caller mutation: %v %v", res, err)
+	}
+
+	// Recompile with changed resource bytes: must not reuse stale semantics.
+	v2, err := schema.NewValidatorFromBytesWithOptions(
+		[]byte(`{"$ref":"defs.json#/definitions/v"}`),
+		schema.CompileOptions{
+			BaseURL: "https://example.invalid/mut/root.json",
+			Resources: []schema.Resource{
+				{URL: "https://example.invalid/mut/defs.json", Bytes: []byte(`{"definitions":{"v":{"type":"string"}}}`)},
+			},
+		},
+	)
+	if err != nil {
+		t.Fatalf("compile v2 failed: %v", err)
+	}
+	if res, err := v2.Validate("hello"); err != nil || !res.Valid {
+		t.Fatalf("v2 expected string valid: %v %v", res, err)
+	}
+	if res, err := v2.Validate(9); err != nil || res.Valid {
+		t.Fatalf("v2 expected int invalid: %v %v", res, err)
+	}
+	// v1 must still accept int and reject string.
+	if res, err := v1.Validate(9); err != nil || !res.Valid {
+		t.Fatalf("v1 polluted by v2: %v %v", res, err)
+	}
+
+	// Recompile with changed BaseURL: different relative resolution.
+	v3, err := schema.NewValidatorFromBytesWithOptions(
+		[]byte(`{"$ref":"defs.json#/definitions/v"}`),
+		schema.CompileOptions{
+			BaseURL: "https://example.invalid/other-base/root.json",
+			Resources: []schema.Resource{
+				{URL: "https://example.invalid/other-base/defs.json", Bytes: []byte(`{"definitions":{"v":{"type":"boolean"}}}`)},
+			},
+		},
+	)
+	if err != nil {
+		t.Fatalf("compile v3 failed: %v", err)
+	}
+	if res, err := v3.Validate(true); err != nil || !res.Valid {
+		t.Fatalf("v3 expected bool valid: %v %v", res, err)
+	}
+	if res, err := v3.Validate(9); err != nil || res.Valid {
+		t.Fatalf("v3 expected int invalid: %v %v", res, err)
+	}
+
+	// Concurrent independent compilations under -race.
+	var wg sync.WaitGroup
+	errs := make(chan error, 16)
+	for i := 0; i < 16; i++ {
+		i := i
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			typ := "integer"
+			var goodVal any = i
+			var badVal any = "nope"
+			if i%2 == 1 {
+				typ = "string"
+				goodVal = fmt.Sprintf("val-%d", i)
+				badVal = i
+			}
+			base := fmt.Sprintf("https://example.invalid/conc/%d/root.json", i)
+			defURL := fmt.Sprintf("https://example.invalid/conc/%d/defs.json", i)
+			v, err := schema.NewValidatorFromBytesWithOptions(
+				[]byte(`{"$ref":"defs.json#/definitions/v"}`),
+				schema.CompileOptions{
+					BaseURL:   base,
+					Resources: []schema.Resource{{URL: defURL, Bytes: []byte(fmt.Sprintf(`{"definitions":{"v":{"type":%q}}}`, typ))}},
+				},
+			)
+			if err != nil {
+				errs <- err
+				return
+			}
+			if r, err := v.Validate(goodVal); err != nil || !r.Valid {
+				errs <- fmt.Errorf("goroutine %d goodVal failed: %v %v", i, r, err)
+				return
+			}
+			if r, err := v.Validate(badVal); err != nil || r.Valid {
+				errs <- fmt.Errorf("goroutine %d badVal passed: %v %v", i, r, err)
+				return
+			}
+		}()
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Fatal(err)
+	}
+}
+
+type tripwireTransport struct {
+	t *testing.T
+}
+
+func (tr tripwireTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	tr.t.Errorf("unexpected outbound HTTP request: %s %s", req.Method, req.URL.String())
+	return nil, errors.New("offline tripwire: network access forbidden")
+}
+
+func TestNewValidatorFromBytesWithOptions_AllFiveDraftsOfflineTripwire(t *testing.T) {
+	origTransport := http.DefaultTransport
+	http.DefaultTransport = tripwireTransport{t: t}
+	t.Cleanup(func() { http.DefaultTransport = origTransport })
+
+	drafts := []struct {
+		name   string
+		schema string
+	}{
+		{"draft-04", "http://json-schema.org/draft-04/schema#"},
+		{"draft-06", "http://json-schema.org/draft-06/schema#"},
+		{"draft-07", "http://json-schema.org/draft-07/schema#"},
+		{"2019-09", "https://json-schema.org/draft/2019-09/schema"},
+		{"2020-12", "https://json-schema.org/draft/2020-12/schema"},
+	}
+
+	for _, d := range drafts {
+		t.Run(d.name, func(t *testing.T) {
+			root := []byte(fmt.Sprintf(`{"$schema":%q,"$ref":"defs.json#/definitions/count"}`, d.schema))
+			defs := []byte(fmt.Sprintf(`{"$schema":%q,"definitions":{"count":{"type":"integer"}}}`, d.schema))
+			base := fmt.Sprintf("https://example.invalid/offline/%s/root.json", d.name)
+			defURL := fmt.Sprintf("https://example.invalid/offline/%s/defs.json", d.name)
+
+			// Absent HTTPS reference fails offline with typed miss.
+			_, err := schema.NewValidatorFromBytesWithOptions(root, schema.CompileOptions{BaseURL: base})
+			assertMissingURL(t, err, defURL)
+
+			// Admitted reference compiles and validates offline.
+			v, err := schema.NewValidatorFromBytesWithOptions(root, schema.CompileOptions{
+				BaseURL:   base,
+				Resources: []schema.Resource{{URL: defURL, Bytes: defs}},
+			})
+			if err != nil {
+				t.Fatalf("draft %s compile failed: %v", d.name, err)
+			}
+			if r, err := v.Validate(7); err != nil || !r.Valid {
+				t.Fatalf("draft %s expected valid: %v %v", d.name, r, err)
+			}
+			if r, err := v.Validate("7"); err != nil || r.Valid {
+				t.Fatalf("draft %s expected invalid: %v %v", d.name, r, err)
+			}
+		})
+	}
+}
+
+func makePaddedResource(id string, padBytes int) []byte {
+	var b bytes.Buffer
+	b.WriteString(`{"$id":"`)
+	b.WriteString(id)
+	b.WriteString(`","definitions":{"count":{"type":"integer"},"unused":{"type":"string","description":"`)
+	b.WriteString(strings.Repeat("x", padBytes))
+	b.WriteString(`"}}}`)
+	return b.Bytes()
+}
+
+func BenchmarkValidate_ReusableOptions_vs_IDIndex(b *testing.B) {
+	sizes := []struct {
+		name string
+		pad  int
+	}{
+		{"small", 64},
+		{"1MiB", 1 << 20},
+	}
+
+	for _, sz := range sizes {
+		defURL := fmt.Sprintf("https://example.invalid/bench/%s/defs.json", sz.name)
+		root := []byte(fmt.Sprintf(`{"$ref":"%s#/definitions/count"}`, defURL))
+		defs := makePaddedResource(defURL, sz.pad)
+
+		b.Run("Options/"+sz.name, func(b *testing.B) {
+			v, err := schema.NewValidatorFromBytesWithOptions(root, schema.CompileOptions{
+				BaseURL:   fmt.Sprintf("https://example.invalid/bench/%s/root.json", sz.name),
+				Resources: []schema.Resource{{URL: defURL, Bytes: defs}},
+			})
+			if err != nil {
+				b.Fatal(err)
+			}
+			b.ReportAllocs()
+			b.ResetTimer()
+			for i := 0; i < b.N; i++ {
+				res, err := v.Validate(7)
+				if err != nil || !res.Valid {
+					b.Fatalf("unexpected result: %v %v", res, err)
+				}
+			}
+		})
+
+		b.Run("IDIndex/"+sz.name, func(b *testing.B) {
+			dir := b.TempDir()
+			if err := os.WriteFile(filepath.Join(dir, "defs.json"), defs, 0o600); err != nil {
+				b.Fatal(err)
+			}
+			idx, err := schema.BuildIDIndexFromRefDirs([]string{dir})
+			if err != nil {
+				b.Fatal(err)
+			}
+			// Warm the compile cache before timing.
+			if res, err := schema.ValidateFromBytesWithIDIndex(root, 7, idx); err != nil || !res.Valid {
+				b.Fatalf("warmup failed: %v %v", res, err)
+			}
+			b.ReportAllocs()
+			b.ResetTimer()
+			for i := 0; i < b.N; i++ {
+				res, err := schema.ValidateFromBytesWithIDIndex(root, 7, idx)
+				if err != nil || !res.Valid {
+					b.Fatalf("unexpected result: %v %v", res, err)
+				}
+			}
+		})
+	}
+}
