@@ -308,7 +308,7 @@ func Compile(root []byte, opts Options) (*Compiled, error) {
 	}
 
 	loader := newClosedLoader()
-	if err := loader.admit(base, rootDoc); err != nil {
+	if err := loader.admitRoot(base, rootDoc, opts.BaseURL != ""); err != nil {
 		return nil, err
 	}
 	for _, r := range opts.Resources {

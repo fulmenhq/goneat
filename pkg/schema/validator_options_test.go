@@ -694,6 +694,36 @@ func TestNewValidatorFromBytesWithOptions_NestedAndRelativeIDCollisions(t *testi
 		}
 	})
 
+	t.Run("ordinary relative root $id preserved without explicit BaseURL", func(t *testing.T) {
+		for _, tc := range []struct {
+			name string
+			root []byte
+		}{
+			{"simple", []byte(`{"$id":"widget.json","type":"integer"}`)},
+			{"with local $defs", []byte(`{"$schema":"https://json-schema.org/draft/2020-12/schema","$id":"widget.json","$defs":{"n":{"type":"integer"}},"$ref":"#/$defs/n"}`)},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				v1, err := schema.NewValidatorFromBytes(tc.root)
+				if err != nil {
+					t.Fatalf("NewValidatorFromBytes failed: %v", err)
+				}
+				if r, err := v1.Validate(7); err != nil || !r.Valid {
+					t.Fatalf("expected valid, got %v %v", r, err)
+				}
+				if r, err := v1.Validate("7"); err != nil || r.Valid {
+					t.Fatalf("expected invalid, got %v %v", r, err)
+				}
+				v2, err := schema.NewValidatorFromBytesWithOptions(tc.root, schema.CompileOptions{})
+				if err != nil {
+					t.Fatalf("NewValidatorFromBytesWithOptions(zero) failed: %v", err)
+				}
+				if r, err := v2.Validate(7); err != nil || !r.Valid {
+					t.Fatalf("expected valid, got %v %v", r, err)
+				}
+			})
+		}
+	})
+
 	t.Run("$id inside examples remains inert and does not collide with admitted resource", func(t *testing.T) {
 		root := []byte(`{
 			"$schema": "https://json-schema.org/draft/2020-12/schema",

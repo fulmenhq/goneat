@@ -533,6 +533,14 @@ type closedLoader struct {
 func newClosedLoader() *closedLoader { return &closedLoader{docs: map[string]any{}} }
 
 func (l *closedLoader) admit(u string, doc any) error {
+	return l.admitDoc(u, doc, true)
+}
+
+func (l *closedLoader) admitRoot(u string, doc any, explicitBase bool) error {
+	return l.admitDoc(u, doc, explicitBase)
+}
+
+func (l *closedLoader) admitDoc(u string, doc any, checkRelativeID bool) error {
 	u = normalizeDocumentURL(u)
 	if _, dup := l.docs[u]; dup {
 		return &AdmissionError{Reason: ReasonResource, Location: redactURL(u), Detail: "resource admitted twice"}
@@ -549,7 +557,7 @@ func (l *closedLoader) admit(u string, doc any) error {
 			var resolved string
 			if pu.IsAbs() {
 				resolved = normalizeDocumentURL(id)
-			} else if !strings.HasPrefix(id, "#") {
+			} else if checkRelativeID && !strings.HasPrefix(id, "#") {
 				if baseU, berr := url.Parse(u); berr == nil && baseU.Opaque == "" {
 					resolved = normalizeDocumentURL(baseU.ResolveReference(pu).String())
 				}
