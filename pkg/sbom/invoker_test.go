@@ -227,7 +227,7 @@ func TestSyftInvoker_ResolveBinaryIntegration(t *testing.T) {
 	}
 
 	// Create a fake syft binary in managed location meeting minimum_version
-	syftVersionDir := filepath.Join(binDir, "syft@1.57.2")
+	syftVersionDir := filepath.Join(binDir, "syft@1.58.0")
 	if err := os.MkdirAll(syftVersionDir, 0750); err != nil {
 		t.Fatalf("Failed to create syft version dir: %v", err)
 	}
@@ -273,7 +273,7 @@ func TestSyftInvoker_ResolveBinaryIntegration(t *testing.T) {
 func writeFakeSyftExecutable(t *testing.T, destPath string, jsonPayload string) {
 	t.Helper()
 	if runtime.GOOS != "windows" {
-		script := "#!/bin/sh\nif [ \"$1\" = \"version\" ]; then\n  echo \"Version: 1.57.2\"\n  exit 0\nfi\ncat << 'EOF'\n" + jsonPayload + "\nEOF\n"
+		script := "#!/bin/sh\nif [ \"$1\" = \"version\" ]; then\n  echo \"Version: 1.58.0\"\n  exit 0\nfi\ncat << 'EOF'\n" + jsonPayload + "\nEOF\n"
 		if err := os.WriteFile(destPath, []byte(script), 0o750); err != nil {
 			t.Fatalf("Failed to create fake syft script: %v", err)
 		}
@@ -281,7 +281,7 @@ func writeFakeSyftExecutable(t *testing.T, destPath string, jsonPayload string) 
 	}
 	srcDir := t.TempDir()
 	srcFile := filepath.Join(srcDir, "main.go")
-	src := "package main\nimport (\"fmt\"; \"os\")\nfunc main() {\n\tif len(os.Args) > 1 && os.Args[1] == \"version\" {\n\t\tfmt.Println(\"Version: 1.57.2\")\n\t\treturn\n\t}\n\tfmt.Println(`" + jsonPayload + "`)\n}\n"
+	src := "package main\nimport (\"fmt\"; \"os\")\nfunc main() {\n\tif len(os.Args) > 1 && os.Args[1] == \"version\" {\n\t\tfmt.Println(\"Version: 1.58.0\")\n\t\treturn\n\t}\n\tfmt.Println(`" + jsonPayload + "`)\n}\n"
 	if err := os.WriteFile(srcFile, []byte(src), 0o600); err != nil {
 		t.Fatalf("Failed to write fake syft source: %v", err)
 	}

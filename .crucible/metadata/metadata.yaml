@@ -2,18 +2,18 @@ schema:
   name: goneat.ssot.source-metadata
   version: v1
   url: https://github.com/fulmenhq/goneat/schemas/ssot/source-metadata.v1.1.0.json
-generated_at: 2026-11-17T19:25:42.818Z
+generated_at: 2026-12-31T13:24:04.75829Z
 sources:
   - name: crucible
     slug: crucible
     method: git_ref
     repo_url: https://github.com/fulmenhq/crucible
-    ref: v0.5.0
-    commit: ecc4c08ed8aa961289f1331cb0d69bfab295d0d8
+    ref: v0.5.1
+    commit: 9e3c2062f0ea46c0536efdf14d3b5e75fb3f30d8
     forced_remote: true
     forced_by: config
     version_file: VERSION
-    version: 0.5.0
+    version: 0.5.1
     version_source: VERSION
     outputs:
       config: config/crucible-go

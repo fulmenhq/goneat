@@ -377,8 +377,8 @@ sbom_tools:
       windows: ["scoop"]
     auto_install_safe: true
     version_scheme: "semver"
-    minimum_version: "1.57.2"
-    recommended_version: "1.57.2"
+    minimum_version: "1.58.0"
+    recommended_version: "1.58.0"
   - name: grype
     description: "Vulnerability scanner for container images and SBOMs"
     kind: "system"
@@ -392,8 +392,8 @@ sbom_tools:
       windows: ["scoop"]
     auto_install_safe: true
     version_scheme: "semver"
-    minimum_version: "0.122.1"
-    recommended_version: "0.122.1"
+    minimum_version: "0.124.0"
+    recommended_version: "0.124.0"
 # =============================================================================
 # CICD SCOPE - Local CI/CD runner tools (optional)
 # =============================================================================
