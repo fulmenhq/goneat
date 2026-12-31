@@ -581,6 +581,141 @@ func TestNewValidatorFromBytesWithOptions_RefusalsAndOrderIndependence(t *testin
 	}
 }
 
+func TestNewValidatorFromBytesWithOptions_NestedAndRelativeIDCollisions(t *testing.T) {
+	extraRes := schema.Resource{URL: "https://example.invalid/extra", Bytes: []byte(`{"type":"boolean"}`)}
+	bRes := schema.Resource{URL: "https://example.invalid/b", Bytes: []byte(`{"type":"string"}`)}
+
+	t.Run("absolute nested $id shadows admitted resource in both resource orders", func(t *testing.T) {
+		root := []byte(`{
+			"$schema": "https://json-schema.org/draft/2020-12/schema",
+			"$defs": {
+				"local": {
+					"$id": "https://example.invalid/b",
+					"type": "integer"
+				}
+			},
+			"$ref": "b"
+		}`)
+		for _, order := range [][]schema.Resource{
+			{bRes, extraRes},
+			{extraRes, bRes},
+		} {
+			_, err := schema.NewValidatorFromBytesWithOptions(root, schema.CompileOptions{
+				BaseURL:   "https://example.invalid/root",
+				Resources: order,
+			})
+			assertNoMissingURL(t, err)
+		}
+	})
+
+	t.Run("relative nested $id shadows admitted resource in both resource orders", func(t *testing.T) {
+		root := []byte(`{
+			"$schema": "https://json-schema.org/draft/2020-12/schema",
+			"$defs": {
+				"local": {
+					"$id": "b",
+					"type": "integer"
+				}
+			},
+			"$ref": "b"
+		}`)
+		for _, order := range [][]schema.Resource{
+			{bRes, extraRes},
+			{extraRes, bRes},
+		} {
+			_, err := schema.NewValidatorFromBytesWithOptions(root, schema.CompileOptions{
+				BaseURL:   "https://example.invalid/root",
+				Resources: order,
+			})
+			assertNoMissingURL(t, err)
+		}
+	})
+
+	t.Run("nested $id in one resource shadows another resource in both orders", func(t *testing.T) {
+		root := []byte(`{
+			"$schema": "https://json-schema.org/draft/2020-12/schema",
+			"$ref": "a"
+		}`)
+		aRes := schema.Resource{
+			URL: "https://example.invalid/a",
+			Bytes: []byte(`{
+				"$schema": "https://json-schema.org/draft/2020-12/schema",
+				"$defs": {"shadow": {"$id": "b", "type": "integer"}},
+				"$ref": "b"
+			}`),
+		}
+		for _, order := range [][]schema.Resource{
+			{aRes, bRes},
+			{bRes, aRes},
+		} {
+			_, err := schema.NewValidatorFromBytesWithOptions(root, schema.CompileOptions{
+				BaseURL:   "https://example.invalid/root",
+				Resources: order,
+			})
+			assertNoMissingURL(t, err)
+		}
+	})
+
+	t.Run("nested $id in resource shadows root BaseURL", func(t *testing.T) {
+		root := []byte(`{
+			"$schema": "https://json-schema.org/draft/2020-12/schema",
+			"$ref": "a"
+		}`)
+		aRes := schema.Resource{
+			URL: "https://example.invalid/a",
+			Bytes: []byte(`{
+				"$schema": "https://json-schema.org/draft/2020-12/schema",
+				"$defs": {"shadowRoot": {"$id": "https://example.invalid/root", "type": "integer"}},
+				"$ref": "https://example.invalid/root"
+			}`),
+		}
+		_, err := schema.NewValidatorFromBytesWithOptions(root, schema.CompileOptions{
+			BaseURL:   "https://example.invalid/root",
+			Resources: []schema.Resource{aRes},
+		})
+		assertNoMissingURL(t, err)
+	})
+
+	t.Run("top-level relative $id on resource conflicts with resource URL in both orders", func(t *testing.T) {
+		root := []byte(`{"type":"string"}`)
+		relRes := schema.Resource{
+			URL:   "https://example.invalid/a",
+			Bytes: []byte(`{"$id":"b","type":"integer"}`),
+		}
+		for _, order := range [][]schema.Resource{
+			{relRes, bRes},
+			{bRes, relRes},
+		} {
+			_, err := schema.NewValidatorFromBytesWithOptions(root, schema.CompileOptions{
+				BaseURL:   "https://example.invalid/root",
+				Resources: order,
+			})
+			assertNoMissingURL(t, err)
+		}
+	})
+
+	t.Run("$id inside examples remains inert and does not collide with admitted resource", func(t *testing.T) {
+		root := []byte(`{
+			"$schema": "https://json-schema.org/draft/2020-12/schema",
+			"examples": [{"$id": "https://example.invalid/b"}],
+			"$ref": "b"
+		}`)
+		v, err := schema.NewValidatorFromBytesWithOptions(root, schema.CompileOptions{
+			BaseURL:   "https://example.invalid/root",
+			Resources: []schema.Resource{bRes},
+		})
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if r, err := v.Validate("ok"); err != nil || !r.Valid {
+			t.Fatalf("expected string valid from admitted resource b, got %v %v", r, err)
+		}
+		if r, err := v.Validate(7); err != nil || r.Valid {
+			t.Fatalf("expected int invalid from admitted resource b, got %v %v", r, err)
+		}
+	})
+}
+
 func TestNewValidatorFromBytesWithOptions_EmptyFragmentNormalizationAndDraft04(t *testing.T) {
 	// Empty fragment on BaseURL matches root $id without fragment, and vice versa.
 	root := []byte(`{"$schema":"http://json-schema.org/draft-04/schema#","id":"https://example.invalid/d4/root.json#","$ref":"defs.json#/definitions/n"}`)

@@ -44,6 +44,10 @@ type AdmissionError struct {
 // absent document. It returns ("", false) for all other admission failures,
 // including missing local pointers/anchors, malformed or prohibited URIs,
 // invalid bytes, conflicting IDs, limits, and unsupported dialects.
+//
+// The returned URI is unredacted machine input that may contain sensitive
+// query parameters or credentials; callers must not log it verbatim. A
+// reported miss conveys no authorization to fetch the URI.
 func (e *AdmissionError) MissingResourceURL() (string, bool) {
 	if e == nil || e.missingResourceURL == "" {
 		return "", false
@@ -541,9 +545,19 @@ func (l *closedLoader) admit(u string, doc any) error {
 		}
 	}
 	if id, ok := declaredID(doc); ok {
-		if pu, err := url.Parse(id); err == nil && pu.IsAbs() && normalizeDocumentURL(id) != u {
-			return &AdmissionError{Reason: ReasonResource, Location: redactURL(u),
-				Detail: fmt.Sprintf("resource declares $id \"%s\"", redactURL(id))}
+		if pu, err := url.Parse(id); err == nil {
+			var resolved string
+			if pu.IsAbs() {
+				resolved = normalizeDocumentURL(id)
+			} else if !strings.HasPrefix(id, "#") {
+				if baseU, berr := url.Parse(u); berr == nil && baseU.Opaque == "" {
+					resolved = normalizeDocumentURL(baseU.ResolveReference(pu).String())
+				}
+			}
+			if resolved != "" && resolved != u {
+				return &AdmissionError{Reason: ReasonResource, Location: redactURL(u),
+					Detail: fmt.Sprintf("resource declares $id %q", redactURL(id))}
+			}
 		}
 	}
 	l.docs[u] = doc
@@ -567,9 +581,10 @@ func (l *closedLoader) Load(u string) (any, error) {
 // schema object it compiles, including reference targets, so the checks see
 // exactly the executable schema locations of each dialect.
 type admission struct {
-	limits Limits
-	nodes  int
-	err    *AdmissionError
+	limits       Limits
+	nodes        int
+	err          *AdmissionError
+	effectiveIDs map[string]string // normalized effective resource URI -> owning normalized document URI
 }
 
 const admissionVocabURL = "urn:goneat:vocab:admission"
@@ -624,6 +639,26 @@ func (a *admission) compile(ctx *jsonschema.CompilerContext, obj map[string]any)
 		}
 	}
 	embedded := inEmbeddedMetaschema(ctx)
+	// Reject nested or relative $id declarations whose effective resolved
+	// identity collides with an admitted document (root or resource) or with
+	// another document's effective resource identity.
+	if !embedded && a.effectiveIDs != nil {
+		doc, okDoc := documentURL(ctx)
+		base, okBase := resourceBase(ctx)
+		if !okDoc || !okBase {
+			return a.fail(&AdmissionError{Reason: ReasonUnsupportedOption,
+				Detail: "cannot determine schema document or resource identity"})
+		}
+		normDoc := normalizeDocumentURL(doc)
+		normBase := normalizeDocumentURL(base)
+		if normBase != "" && normBase != normDoc {
+			if owner, exists := a.effectiveIDs[normBase]; exists && owner != normDoc {
+				return a.fail(&AdmissionError{Reason: ReasonResource, Location: redactURL(normBase),
+					Detail: "effective schema $id conflicts with another admitted resource"})
+			}
+			a.effectiveIDs[normBase] = normDoc
+		}
+	}
 	// json-schema.org identities belong to the embedded metaschemas. A user
 	// schema may not claim one with a nested $id (or draft-04 id).
 	if !embedded {

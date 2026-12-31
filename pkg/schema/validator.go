@@ -167,6 +167,10 @@ func NewValidatorFromBytes(schemaBytes []byte) (*Validator, error) {
 // compilation fails because the closed loader requested an absent document,
 // the returned error wraps an *AdmissionError whose MissingResourceURL method
 // reports the resolved absolute document URI.
+//
+// Compilations are memoized in a shared process-wide cache keyed by root
+// bytes, BaseURL, and resource identities/digests for the lifetime of the
+// process.
 func NewValidatorFromBytesWithOptions(root []byte, opts CompileOptions) (*Validator, error) {
 	var resources []schemaengine.Resource
 	if len(opts.Resources) > 0 {

@@ -333,7 +333,11 @@ func Compile(root []byte, opts Options) (*Compiled, error) {
 		return nil, err
 	}
 
-	adm := &admission{limits: lim}
+	effectiveIDs := make(map[string]string, len(loader.docs))
+	for u := range loader.docs {
+		effectiveIDs[u] = u
+	}
+	adm := &admission{limits: lim, effectiveIDs: effectiveIDs}
 	re := &boundedRegexp{max: lim.MaxPatternBytes}
 	re.compiling.Store(true)
 	defer re.compiling.Store(false)
