@@ -540,8 +540,8 @@ tools:
       windows:
         - scoop
     version_scheme: semver
-    minimum_version: "1.57.2"
-    recommended_version: "1.57.2"
+    minimum_version: "1.58.0"
+    recommended_version: "1.58.0"
   grype:
     name: grype
     description: Vulnerability scanner for container images and SBOMs
@@ -563,5 +563,5 @@ tools:
       windows:
         - scoop
     version_scheme: semver
-    minimum_version: "0.122.1"
-    recommended_version: "0.122.1"
+    minimum_version: "0.124.0"
+    recommended_version: "0.124.0"

@@ -361,8 +361,8 @@ func TestResolveBinary_HighestSemverAndMinimumVersion(t *testing.T) {
 			"jq":    "1.7.0",   // foundation_tools
 			"biome": "2.0.0",   // typescript_tools
 			"gosec": "2.18.0",  // security_tools
-			"syft":  "1.57.2",  // sbom_tools
-			"grype": "0.122.1", // sbom_tools
+			"syft":  "1.58.0",  // sbom_tools
+			"grype": "0.124.0", // sbom_tools
 		}
 		for tool, want := range wantFloors {
 			got, err := MinimumVersionForTool(tool)
