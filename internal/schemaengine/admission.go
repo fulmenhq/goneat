@@ -112,13 +112,19 @@ func redactURL(raw string) string {
 	return s
 }
 
-var urlTokenRe = regexp.MustCompile(`(?:[A-Za-z][A-Za-z0-9+.-]*://|//)[^\s"'<>)\]]+`)
+var urlTokenRe = regexp.MustCompile(`(?:[A-Za-z][A-Za-z0-9+.-]*:|//)[^\s"<>]+`)
 
 func redactURLsInText(s string) string {
-	if !strings.Contains(s, "//") {
+	if !strings.ContainsAny(s, ":/") {
 		return s
 	}
-	return urlTokenRe.ReplaceAllStringFunc(s, redactURL)
+	return urlTokenRe.ReplaceAllStringFunc(s, func(tok string) string {
+		if !strings.Contains(tok, "://") && !strings.HasPrefix(tok, "//") &&
+			!strings.ContainsAny(tok, "?#") {
+			return tok
+		}
+		return redactURL(tok)
+	})
 }
 
 func redactedErrText(err error, missingURL string) string {
@@ -237,6 +243,11 @@ func requireAbsoluteURL(s string) error {
 	if u.Fragment != "" {
 		return &AdmissionError{Reason: ReasonResource, Location: redactURL(s), Detail: "resource URL must not contain a fragment"}
 	}
+	if u.Opaque == "" {
+		if err := checkRawPath(s); err != nil {
+			return &AdmissionError{Reason: ReasonResource, Location: redactURL(s), Detail: err.Error()}
+		}
+	}
 	if err := checkRFC3986Component(u.RawQuery, "query"); err != nil {
 		return &AdmissionError{Reason: ReasonResource, Location: redactURL(s), Detail: err.Error()}
 	}
@@ -250,6 +261,28 @@ func requireAbsoluteURL(s string) error {
 		return &AdmissionError{Reason: ReasonResource, Location: redactURL(s), Detail: "json-schema.org URLs are reserved for the embedded metaschemas"}
 	}
 	return nil
+}
+
+// checkRawPath validates the raw hierarchical path segment of s against
+// RFC 3986 pchar / "/" so brackets, braces, or spaces in paths are rejected.
+func checkRawPath(s string) error {
+	// Trim query and fragment.
+	p := s
+	if i := strings.IndexAny(p, "?#"); i >= 0 {
+		p = p[:i]
+	}
+	// Strip scheme and optional //authority.
+	if sep := strings.Index(p, "://"); sep >= 0 {
+		rest := p[sep+3:]
+		slash := strings.IndexByte(rest, '/')
+		if slash < 0 {
+			return nil
+		}
+		p = rest[slash:]
+	} else if colon := strings.IndexByte(p, ':'); colon >= 0 {
+		p = p[colon+1:]
+	}
+	return checkRFC3986Component(p, "path")
 }
 
 // checkRFC3986Component validates that s contains only RFC 3986 query/opaque
@@ -304,22 +337,18 @@ func stripFragment(s string) string {
 
 // normalizeDocumentURL canonicalizes an absolute document URI (without
 // fragment) to match jsonschema/v6 reference resolution (lowercase scheme and
-// resolved dot-segments) while preserving ForceQuery and OmitHost flags.
+// net/url.ResolveReference normalization).
 func normalizeDocumentURL(s string) string {
 	s = stripEmptyFragment(s)
 	u, err := url.Parse(s)
 	if err != nil || !u.IsAbs() {
 		return s
 	}
-	origForceQuery := u.ForceQuery
-	origOmitHost := u.OmitHost
 	u.Scheme = strings.ToLower(u.Scheme)
 	u.Fragment = ""
 	u.RawFragment = ""
 	if u.Opaque == "" {
 		u = u.ResolveReference(&url.URL{})
-		u.ForceQuery = origForceQuery
-		u.OmitHost = origOmitHost
 	}
 	return u.String()
 }
@@ -428,11 +457,11 @@ func checkDialectDecl(raw any, loc string) (dialect, source string, err error) {
 	u, perr := url.Parse(s)
 	if perr != nil || !u.IsAbs() {
 		return "", "", &AdmissionError{Reason: ReasonDialect, Location: loc,
-			Detail: fmt.Sprintf("\"%s\" is not an absolute dialect URI", s)}
+			Detail: fmt.Sprintf("\"%s\" is not an absolute dialect URI", redactURL(s))}
 	}
 	if isMetaschemaHost(u) {
 		return "", "", &AdmissionError{Reason: ReasonDialect, Location: loc,
-			Detail: fmt.Sprintf("\"%s\" is not a recognised JSON Schema dialect", s)}
+			Detail: fmt.Sprintf("\"%s\" is not a recognised JSON Schema dialect", redactURL(s))}
 	}
 	// A custom metaschema: it must be an admitted resource (whose own
 	// $schema is checked on admission), and the engine enforces its
@@ -554,7 +583,7 @@ func (a *admission) compile(ctx *jsonschema.CompilerContext, obj map[string]any)
 				continue
 			}
 			if u, err := url.Parse(id); err == nil && isMetaschemaHost(u) {
-				return a.fail(&AdmissionError{Reason: ReasonResource, Location: id,
+				return a.fail(&AdmissionError{Reason: ReasonResource, Location: redactURL(id),
 					Detail: "json-schema.org URLs are reserved for the embedded metaschemas"})
 			}
 		}

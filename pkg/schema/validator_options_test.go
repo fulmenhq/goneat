@@ -207,11 +207,12 @@ func TestNewValidatorFromBytesWithOptions_NonMissingErrors(t *testing.T) {
 		}
 	})
 
-	t.Run("malformed query escapes, invalid query chars, or malformed opaque in ref", func(t *testing.T) {
+	t.Run("malformed query escapes, invalid query/path chars, or malformed opaque in ref", func(t *testing.T) {
 		for _, ref := range []string{
 			"https://example.invalid/defs.json?x=%ZZ",
 			"https://example.invalid/defs.json?x=a b",
 			"https://example.invalid/defs.json?x={bad}",
+			"https://example.invalid/defs[bad].json",
 			"urn:example:%ZZ",
 		} {
 			_, err := schema.NewValidatorFromBytesWithOptions(
@@ -243,37 +244,22 @@ func TestNewValidatorFromBytesWithOptions_URLNormalizationAndRedaction(t *testin
 		assertNoMissingURL(t, err)
 	})
 
-	t.Run("ForceQuery and OmitHost identities preserved", func(t *testing.T) {
-		// Explicit empty query "?" is distinct from absent query.
-		_, err := schema.NewValidatorFromBytesWithOptions(
-			[]byte(`{"$ref":"https://example.invalid/defs.json?"}`),
-			schema.CompileOptions{BaseURL: "https://example.invalid/root.json"},
-		)
-		assertMissingURL(t, err, "https://example.invalid/defs.json?")
-
-		v, err := schema.NewValidatorFromBytesWithOptions(
-			[]byte(`{"$ref":"https://example.invalid/defs.json?"}`),
-			schema.CompileOptions{
-				BaseURL: "https://example.invalid/root.json",
-				Resources: []schema.Resource{
-					{URL: "https://example.invalid/defs.json", Bytes: []byte(`{"type":"string"}`)},
-					{URL: "https://example.invalid/defs.json?", Bytes: []byte(`{"type":"integer"}`)},
-				},
-			},
-		)
+	t.Run("local pointers work under normalized BaseURL with empty query", func(t *testing.T) {
+		root := []byte(`{"definitions":{"n":{"type":"integer"}},"$ref":"#/definitions/n"}`)
+		v, err := schema.NewValidatorFromBytesWithOptions(root, schema.CompileOptions{
+			BaseURL: "https://example.invalid/root.json?",
+		})
 		if err != nil {
-			t.Fatalf("distinct empty-query resources failed to compile: %v", err)
+			t.Fatalf("unexpected compile error: %v", err)
 		}
 		if r, err := v.Validate(7); err != nil || !r.Valid {
-			t.Fatalf("expected int valid from ? resource, got %v %v", r, err)
+			t.Fatalf("expected valid, got %v %v", r, err)
 		}
-
-		// OmitHost (custom:/defs.json) must not become custom:///defs.json.
 		_, err = schema.NewValidatorFromBytesWithOptions(
-			[]byte(`{"$ref":"custom:/defs.json"}`),
-			schema.CompileOptions{BaseURL: "https://example.invalid/root.json"},
+			[]byte(`{"$ref":"#/definitions/missing"}`),
+			schema.CompileOptions{BaseURL: "https://example.invalid/root.json?"},
 		)
-		assertMissingURL(t, err, "custom:/defs.json")
+		assertNoMissingURL(t, err)
 	})
 
 	t.Run("reserved host with port or trailing dot rejected as resource", func(t *testing.T) {
@@ -311,6 +297,24 @@ func TestNewValidatorFromBytesWithOptions_URLNormalizationAndRedaction(t *testin
 		assertNoMissingURL(t, ptrErr)
 		if strings.Contains(ptrErr.Error(), "SUPERSECRET") || strings.Contains(ptrErr.Error(), "topsecret") {
 			t.Fatalf("pointer error leaked sensitive URI components: %s", ptrErr.Error())
+		}
+
+		// Missing local pointer under IPv6, sub-delim ), ', OmitHost, and URN BaseURLs must redact.
+		for _, base := range []string{
+			"https://[::1]/root.json?access_token=SUPERSECRET",
+			"https://example.invalid/root.json?access_token=SUPER)SECRET",
+			"https://example.invalid/root.json?access_token=SUPER'SECRET",
+			"custom:/root.json?access_token=SUPERSECRET",
+			"urn:example:schema?access_token=SUPERSECRET",
+		} {
+			_, pErr := schema.NewValidatorFromBytesWithOptions(
+				[]byte(`{"$ref":"#/definitions/absent"}`),
+				schema.CompileOptions{BaseURL: base},
+			)
+			assertNoMissingURL(t, pErr)
+			if strings.Contains(pErr.Error(), "SECRET") {
+				t.Fatalf("pointer error for base %q leaked secret: %s", base, pErr.Error())
+			}
 		}
 
 		// Nonempty fragment refusal with fragment token must redact fragment/query/userinfo.
