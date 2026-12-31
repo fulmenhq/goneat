@@ -150,21 +150,21 @@ func looksLikeRedactableURI(s string) bool {
 }
 
 func redactURLsInText(s string) string {
-	if !strings.ContainsAny(s, ":/") {
+	if !strings.ContainsAny(s, ":/?#") {
 		return s
 	}
 	// First redact double- and single-quoted URI literals as atomic spans so
 	// spaces, escaped quotes, or angle brackets inside a query cannot split the token.
 	s = quotedTokenRe.ReplaceAllStringFunc(s, func(q string) string {
 		unq, err := strconv.Unquote(q)
-		if err != nil || !looksLikeRedactableURI(unq) {
+		if err != nil || (!looksLikeRedactableURI(unq) && !strings.Contains(unq, "?")) {
 			return q
 		}
 		return strconv.Quote(redactURL(unq))
 	})
 	s = singleQuotedTokenRe.ReplaceAllStringFunc(s, func(q string) string {
 		inner := q[1 : len(q)-1]
-		if !looksLikeRedactableURI(inner) {
+		if !looksLikeRedactableURI(inner) && !strings.Contains(inner, "?") {
 			return q
 		}
 		return "'" + redactURL(inner) + "'"

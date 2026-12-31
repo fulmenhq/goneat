@@ -349,6 +349,19 @@ func TestNewValidatorFromBytesWithOptions_URLNormalizationAndRedaction(t *testin
 			t.Fatalf("single-quoted metaschema $id error leaked secret: %s", metaErr.Error())
 		}
 
+		// Scheme-less relative nested $id carrying query secret must also redact.
+		_, relMetaErr := schema.NewValidatorFromBytesWithOptions(
+			[]byte(`{
+				"$schema": "https://json-schema.org/draft/2020-12/schema",
+				"$defs": {"n": {"$id": "n.json?access_token=RELSECRET#x"}}
+			}`),
+			schema.CompileOptions{BaseURL: "https://example.invalid/root.json"},
+		)
+		assertNoMissingURL(t, relMetaErr)
+		if strings.Contains(relMetaErr.Error(), "RELSECRET") {
+			t.Fatalf("scheme-less nested $id error leaked secret: %s", relMetaErr.Error())
+		}
+
 		_, opaqueRelErr := schema.NewValidatorFromBytesWithOptions(
 			[]byte(`{"$id":"urn:example:n","$ref":"leaf.json"}`),
 			schema.CompileOptions{},
