@@ -9,6 +9,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v0.6.13] - 2026-12-31
+
+### Added
+
+- **Reusable offline schema validator API (`pkg/schema`)**: added `Resource`, `CompileOptions`, and `NewValidatorFromBytesWithOptions` so Go callers can compile a root schema (JSON or YAML) with an explicit `BaseURL` and fixed in-memory JSON resources once and reuse the compiled validator offline without temporary directories or per-record resource hashing.
+- **Typed missing-document reporting**: added `(*AdmissionError).MissingResourceURL()` to report the exact resolved absolute document URI (without fragment) when the closed loader encounters an absent referenced document, returning empty for local pointer/anchor misses and all other admission failures. Formatted admission errors redact userinfo, query, and fragment components while preserving exact `MissingResourceURL()` values and `errors.As` traversal.
+
+### Changed
+
+- **Dependencies**: updated direct Go dependencies (`3leaps/canonprims` v0.2.1, `3leaps/sysprims` v0.7.3, `go-git/v5` v5.19.5, `open-policy-agent/opa` v1.23.3, `spf13/pflag` v1.1.0, `golang.org/x/{mod,net,sys,text}`, and transitive `golang.org/x/crypto` v0.61.0); removed expired temporary cooling exceptions for `golang.org/x/net` and `golang.org/x/crypto` from `.goneat/dependencies.yaml`.
+- **Crucible SSOT**: bumped `fulmenhq/crucible` pin from `v0.5.0` to `v0.5.1` (adding the Tabular Exchange Standard v0.1.0 schemas, vectors, and fixtures) and synced embedded assets.
+- **SBOM tools**: raised minimum and recommended versions to Syft `1.58.0` and Grype `0.124.0` in repository configuration and embedded foundation defaults.
+- **Docs**: updated `goneat canon` command documentation defaults attribution to `canonprims v0.2.1` (limits unchanged).
+
 ## [v0.6.12] - 2026-12-11
 
 ### Security
