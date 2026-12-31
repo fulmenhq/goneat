@@ -61,7 +61,7 @@ func (e *AdmissionError) Error() string {
 	}
 	if e.Detail != "" {
 		b.WriteString(": ")
-		b.WriteString(e.Detail)
+		b.WriteString(redactURLsInText(e.Detail))
 	}
 	if e.Err != nil {
 		b.WriteString(": ")
@@ -70,47 +70,67 @@ func (e *AdmissionError) Error() string {
 	return SafeText(b.String())
 }
 
-// redactURL strips userinfo and query components from a URI so sensitive
-// tokens or credentials do not appear in diagnostic error text.
+// redactURL strips userinfo, query, and fragment components from a URI so
+// sensitive tokens or credentials do not appear in diagnostic error text.
 func redactURL(raw string) string {
 	if raw == "" {
 		return ""
 	}
-	if u, err := url.Parse(raw); err == nil && u.IsAbs() {
+	if u, err := url.Parse(raw); err == nil && (u.IsAbs() || strings.HasPrefix(raw, "//")) {
 		u.User = nil
 		u.RawQuery = ""
 		u.ForceQuery = false
+		u.Fragment = ""
+		u.RawFragment = ""
 		return u.String()
 	}
-	// Fallback for malformed URLs that may still carry ?query or user:pass@.
+	// Fallback for malformed URLs that may still carry #frag, ?query, or user:pass@.
 	s := raw
+	if i := strings.IndexByte(s, '#'); i >= 0 {
+		s = s[:i]
+	}
 	if i := strings.IndexByte(s, '?'); i >= 0 {
 		s = s[:i]
 	}
+	prefixEnd := -1
 	if sep := strings.Index(s, "://"); sep >= 0 {
-		rest := s[sep+3:]
+		prefixEnd = sep + 3
+	} else if strings.HasPrefix(s, "//") {
+		prefixEnd = 2
+	}
+	if prefixEnd >= 0 {
+		rest := s[prefixEnd:]
 		slash := strings.IndexByte(rest, '/')
 		authority := rest
 		if slash >= 0 {
 			authority = rest[:slash]
 		}
 		if at := strings.LastIndexByte(authority, '@'); at >= 0 {
-			s = s[:sep+3] + rest[at+1:]
+			s = s[:prefixEnd] + rest[at+1:]
 		}
 	}
 	return s
 }
 
+var urlTokenRe = regexp.MustCompile(`(?:[A-Za-z][A-Za-z0-9+.-]*://|//)[^\s"'<>)\]]+`)
+
+func redactURLsInText(s string) string {
+	if !strings.Contains(s, "//") {
+		return s
+	}
+	return urlTokenRe.ReplaceAllStringFunc(s, redactURL)
+}
+
 func redactedErrText(err error, missingURL string) string {
 	var le *jsonschema.LoadURLError
 	if errors.As(err, &le) {
-		return fmt.Sprintf("loading %q: %v", redactURL(le.URL), le.Err)
+		return fmt.Sprintf("loading %q: %s", redactURL(le.URL), redactURLsInText(le.Err.Error()))
 	}
 	msg := err.Error()
 	if missingURL != "" && strings.Contains(msg, missingURL) {
 		msg = strings.ReplaceAll(msg, missingURL, redactURL(missingURL))
 	}
-	return msg
+	return redactURLsInText(msg)
 }
 
 func (e *AdmissionError) Unwrap() error { return e.Err }
@@ -164,8 +184,9 @@ func (l Limits) withDefaults() Limits {
 // admitDocument applies byte and depth budgets, then decodes with exact
 // numbers.
 func admitDocument(name string, data []byte, lim Limits) (any, error) {
+	loc := redactURL(name)
 	if len(data) > lim.MaxSchemaBytes {
-		return nil, &AdmissionError{Reason: ReasonLimit, Location: name,
+		return nil, &AdmissionError{Reason: ReasonLimit, Location: loc,
 			Detail: fmt.Sprintf("%d bytes exceed the limit of %d", len(data), lim.MaxSchemaBytes)}
 	}
 	if err := checkDepth(data, lim.MaxDepth); err != nil {
@@ -173,11 +194,11 @@ func admitDocument(name string, data []byte, lim Limits) (any, error) {
 		if !strings.Contains(err.Error(), "nesting depth exceeds") {
 			reason = ReasonInvalidJSON
 		}
-		return nil, &AdmissionError{Reason: reason, Location: name, Err: err}
+		return nil, &AdmissionError{Reason: reason, Location: loc, Err: err}
 	}
 	doc, err := DecodeJSON(data, 0)
 	if err != nil {
-		return nil, &AdmissionError{Reason: ReasonInvalidJSON, Location: name, Err: err}
+		return nil, &AdmissionError{Reason: ReasonInvalidJSON, Location: loc, Err: err}
 	}
 	return doc, nil
 }
@@ -216,7 +237,10 @@ func requireAbsoluteURL(s string) error {
 	if u.Fragment != "" {
 		return &AdmissionError{Reason: ReasonResource, Location: redactURL(s), Detail: "resource URL must not contain a fragment"}
 	}
-	if err := checkRawQuery(u.RawQuery); err != nil {
+	if err := checkRFC3986Component(u.RawQuery, "query"); err != nil {
+		return &AdmissionError{Reason: ReasonResource, Location: redactURL(s), Detail: err.Error()}
+	}
+	if err := checkRFC3986Component(u.Opaque, "opaque"); err != nil {
 		return &AdmissionError{Reason: ReasonResource, Location: redactURL(s), Detail: err.Error()}
 	}
 	if strings.EqualFold(u.Scheme, "file") {
@@ -228,20 +252,34 @@ func requireAbsoluteURL(s string) error {
 	return nil
 }
 
-func checkRawQuery(q string) error {
-	for i := 0; i < len(q); i++ {
-		c := q[i]
-		if c <= 0x20 || c == 0x7f {
-			return errors.New("resource URL contains invalid query characters")
-		}
+// checkRFC3986Component validates that s contains only RFC 3986 query/opaque
+// characters (unreserved / pct-encoded / sub-delims / ":" / "@" / "/" / "?").
+func checkRFC3986Component(s, kind string) error {
+	for i := 0; i < len(s); i++ {
+		c := s[i]
 		if c == '%' {
-			if i+2 >= len(q) || !isHexDigit(q[i+1]) || !isHexDigit(q[i+2]) {
-				return errors.New("resource URL contains malformed percent-encoding in query")
+			if i+2 >= len(s) || !isHexDigit(s[i+1]) || !isHexDigit(s[i+2]) {
+				return fmt.Errorf("resource URL contains malformed percent-encoding in %s", kind)
 			}
 			i += 2
+			continue
+		}
+		if !isRFC3986QueryChar(c) {
+			return fmt.Errorf("resource URL contains invalid %s characters", kind)
 		}
 	}
 	return nil
+}
+
+func isRFC3986QueryChar(c byte) bool {
+	if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') {
+		return true
+	}
+	switch c {
+	case '-', '.', '_', '~', '!', '$', '&', '\'', '(', ')', '*', '+', ',', ';', '=', ':', '@', '/', '?':
+		return true
+	}
+	return false
 }
 
 func isHexDigit(c byte) bool {
@@ -266,18 +304,22 @@ func stripFragment(s string) string {
 
 // normalizeDocumentURL canonicalizes an absolute document URI (without
 // fragment) to match jsonschema/v6 reference resolution (lowercase scheme and
-// resolved dot-segments).
+// resolved dot-segments) while preserving ForceQuery and OmitHost flags.
 func normalizeDocumentURL(s string) string {
 	s = stripEmptyFragment(s)
 	u, err := url.Parse(s)
 	if err != nil || !u.IsAbs() {
 		return s
 	}
+	origForceQuery := u.ForceQuery
+	origOmitHost := u.OmitHost
 	u.Scheme = strings.ToLower(u.Scheme)
 	u.Fragment = ""
 	u.RawFragment = ""
 	if u.Opaque == "" {
 		u = u.ResolveReference(&url.URL{})
+		u.ForceQuery = origForceQuery
+		u.OmitHost = origOmitHost
 	}
 	return u.String()
 }
