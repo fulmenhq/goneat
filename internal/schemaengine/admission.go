@@ -57,7 +57,7 @@ func (e *AdmissionError) Error() string {
 	b.WriteString(")")
 	if e.Location != "" {
 		b.WriteString(" at ")
-		b.WriteString(e.Location)
+		b.WriteString(redactURL(e.Location))
 	}
 	if e.Detail != "" {
 		b.WriteString(": ")
@@ -65,9 +65,52 @@ func (e *AdmissionError) Error() string {
 	}
 	if e.Err != nil {
 		b.WriteString(": ")
-		b.WriteString(e.Err.Error())
+		b.WriteString(redactedErrText(e.Err, e.missingResourceURL))
 	}
 	return SafeText(b.String())
+}
+
+// redactURL strips userinfo and query components from a URI so sensitive
+// tokens or credentials do not appear in diagnostic error text.
+func redactURL(raw string) string {
+	if raw == "" {
+		return ""
+	}
+	if u, err := url.Parse(raw); err == nil && u.IsAbs() {
+		u.User = nil
+		u.RawQuery = ""
+		u.ForceQuery = false
+		return u.String()
+	}
+	// Fallback for malformed URLs that may still carry ?query or user:pass@.
+	s := raw
+	if i := strings.IndexByte(s, '?'); i >= 0 {
+		s = s[:i]
+	}
+	if sep := strings.Index(s, "://"); sep >= 0 {
+		rest := s[sep+3:]
+		slash := strings.IndexByte(rest, '/')
+		authority := rest
+		if slash >= 0 {
+			authority = rest[:slash]
+		}
+		if at := strings.LastIndexByte(authority, '@'); at >= 0 {
+			s = s[:sep+3] + rest[at+1:]
+		}
+	}
+	return s
+}
+
+func redactedErrText(err error, missingURL string) string {
+	var le *jsonschema.LoadURLError
+	if errors.As(err, &le) {
+		return fmt.Sprintf("loading %q: %v", redactURL(le.URL), le.Err)
+	}
+	msg := err.Error()
+	if missingURL != "" && strings.Contains(msg, missingURL) {
+		msg = strings.ReplaceAll(msg, missingURL, redactURL(missingURL))
+	}
+	return msg
 }
 
 func (e *AdmissionError) Unwrap() error { return e.Err }
@@ -168,22 +211,46 @@ func checkDepth(data []byte, max int) error {
 func requireAbsoluteURL(s string) error {
 	u, err := url.Parse(s)
 	if err != nil || !u.IsAbs() {
-		return &AdmissionError{Reason: ReasonResource, Location: s, Detail: "resource URL must be absolute"}
+		return &AdmissionError{Reason: ReasonResource, Location: redactURL(s), Detail: "resource URL must be absolute"}
 	}
 	if u.Fragment != "" {
-		return &AdmissionError{Reason: ReasonResource, Location: s, Detail: "resource URL must not contain a fragment"}
+		return &AdmissionError{Reason: ReasonResource, Location: redactURL(s), Detail: "resource URL must not contain a fragment"}
+	}
+	if err := checkRawQuery(u.RawQuery); err != nil {
+		return &AdmissionError{Reason: ReasonResource, Location: redactURL(s), Detail: err.Error()}
 	}
 	if strings.EqualFold(u.Scheme, "file") {
-		return &AdmissionError{Reason: ReasonResource, Location: s, Detail: "file URLs are not admitted; pass document bytes"}
+		return &AdmissionError{Reason: ReasonResource, Location: redactURL(s), Detail: "file URLs are not admitted; pass document bytes"}
 	}
 	if isMetaschemaHost(u) {
-		return &AdmissionError{Reason: ReasonResource, Location: s, Detail: "json-schema.org URLs are reserved for the embedded metaschemas"}
+		return &AdmissionError{Reason: ReasonResource, Location: redactURL(s), Detail: "json-schema.org URLs are reserved for the embedded metaschemas"}
 	}
 	return nil
 }
 
+func checkRawQuery(q string) error {
+	for i := 0; i < len(q); i++ {
+		c := q[i]
+		if c <= 0x20 || c == 0x7f {
+			return errors.New("resource URL contains invalid query characters")
+		}
+		if c == '%' {
+			if i+2 >= len(q) || !isHexDigit(q[i+1]) || !isHexDigit(q[i+2]) {
+				return errors.New("resource URL contains malformed percent-encoding in query")
+			}
+			i += 2
+		}
+	}
+	return nil
+}
+
+func isHexDigit(c byte) bool {
+	return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')
+}
+
 func isMetaschemaHost(u *url.URL) bool {
-	return strings.EqualFold(u.Host, "json-schema.org")
+	host := strings.TrimSuffix(strings.ToLower(u.Hostname()), ".")
+	return host == "json-schema.org"
 }
 
 func stripEmptyFragment(s string) string {
@@ -195,6 +262,24 @@ func stripFragment(s string) string {
 		return base
 	}
 	return s
+}
+
+// normalizeDocumentURL canonicalizes an absolute document URI (without
+// fragment) to match jsonschema/v6 reference resolution (lowercase scheme and
+// resolved dot-segments).
+func normalizeDocumentURL(s string) string {
+	s = stripEmptyFragment(s)
+	u, err := url.Parse(s)
+	if err != nil || !u.IsAbs() {
+		return s
+	}
+	u.Scheme = strings.ToLower(u.Scheme)
+	u.Fragment = ""
+	u.RawFragment = ""
+	if u.Opaque == "" {
+		u = u.ResolveReference(&url.URL{})
+	}
+	return u.String()
 }
 
 // declaredID returns the top-level $id (or draft-04 id) of a document.
@@ -235,16 +320,16 @@ func rootBase(doc any, raw []byte, explicit string) (string, error) {
 			if err := requireAbsoluteURL(id); err != nil {
 				return "", err
 			}
-			id = stripEmptyFragment(id)
-			if explicit != "" && stripEmptyFragment(explicit) != id {
-				return "", &AdmissionError{Reason: ReasonResource, Location: explicit,
-					Detail: fmt.Sprintf("root $id \"%s\" conflicts with the base URL", id)}
+			normID := normalizeDocumentURL(id)
+			if explicit != "" && normalizeDocumentURL(explicit) != normID {
+				return "", &AdmissionError{Reason: ReasonResource, Location: redactURL(explicit),
+					Detail: fmt.Sprintf("root $id \"%s\" conflicts with the base URL", redactURL(normID))}
 			}
-			return id, nil
+			return normID, nil
 		}
 	}
 	if explicit != "" {
-		return stripEmptyFragment(explicit), nil
+		return normalizeDocumentURL(explicit), nil
 	}
 	return contentBaseURL(raw), nil
 }
@@ -323,21 +408,21 @@ type closedLoader struct {
 func newClosedLoader() *closedLoader { return &closedLoader{docs: map[string]any{}} }
 
 func (l *closedLoader) admit(u string, doc any) error {
-	u = stripEmptyFragment(u)
+	u = normalizeDocumentURL(u)
 	if _, dup := l.docs[u]; dup {
-		return &AdmissionError{Reason: ReasonResource, Location: u, Detail: "resource admitted twice"}
+		return &AdmissionError{Reason: ReasonResource, Location: redactURL(u), Detail: "resource admitted twice"}
 	}
 	if obj, ok := doc.(map[string]any); ok {
 		if raw, present := obj["$schema"]; present {
-			if _, _, err := checkDialectDecl(raw, u+"#/$schema"); err != nil {
+			if _, _, err := checkDialectDecl(raw, redactURL(u)+"#/$schema"); err != nil {
 				return err
 			}
 		}
 	}
 	if id, ok := declaredID(doc); ok {
-		if pu, err := url.Parse(id); err == nil && pu.IsAbs() && stripEmptyFragment(id) != u {
-			return &AdmissionError{Reason: ReasonResource, Location: u,
-				Detail: fmt.Sprintf("resource declares $id \"%s\"", id)}
+		if pu, err := url.Parse(id); err == nil && pu.IsAbs() && normalizeDocumentURL(id) != u {
+			return &AdmissionError{Reason: ReasonResource, Location: redactURL(u),
+				Detail: fmt.Sprintf("resource declares $id \"%s\"", redactURL(id))}
 		}
 	}
 	l.docs[u] = doc
@@ -347,12 +432,12 @@ func (l *closedLoader) admit(u string, doc any) error {
 var errNotAdmitted = errors.New("reference is not in the admitted resource set")
 
 func (l *closedLoader) Load(u string) (any, error) {
-	if doc, ok := l.docs[stripEmptyFragment(u)]; ok {
+	if doc, ok := l.docs[normalizeDocumentURL(u)]; ok {
 		return doc, nil
 	}
 	docURL := stripFragment(u)
 	if l.missingURL == "" && requireAbsoluteURL(docURL) == nil {
-		l.missingURL = docURL
+		l.missingURL = normalizeDocumentURL(docURL)
 	}
 	return nil, errNotAdmitted
 }

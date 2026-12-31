@@ -192,6 +192,92 @@ func TestNewValidatorFromBytesWithOptions_NonMissingErrors(t *testing.T) {
 		)
 		assertNoMissingURL(t, err)
 	})
+
+	t.Run("reserved host with port or trailing dot in ref", func(t *testing.T) {
+		for _, ref := range []string{
+			"https://json-schema.org:443/absent",
+			"https://json-schema.org:8443/absent",
+			"https://json-schema.org./absent",
+		} {
+			_, err := schema.NewValidatorFromBytesWithOptions(
+				[]byte(fmt.Sprintf(`{"$ref":%q}`, ref)),
+				schema.CompileOptions{BaseURL: "https://example.invalid/root.json"},
+			)
+			assertNoMissingURL(t, err)
+		}
+	})
+
+	t.Run("malformed query escapes or spaces in ref", func(t *testing.T) {
+		for _, ref := range []string{
+			"https://example.invalid/defs.json?x=%ZZ",
+			"https://example.invalid/defs.json?x=a b",
+		} {
+			_, err := schema.NewValidatorFromBytesWithOptions(
+				[]byte(fmt.Sprintf(`{"$ref":%q}`, ref)),
+				schema.CompileOptions{BaseURL: "https://example.invalid/root.json"},
+			)
+			assertNoMissingURL(t, err)
+		}
+	})
+}
+
+func TestNewValidatorFromBytesWithOptions_URLNormalizationAndRedaction(t *testing.T) {
+	t.Run("uppercase scheme and dot-segments in BaseURL", func(t *testing.T) {
+		root := []byte(`{"definitions":{"n":{"type":"integer"}},"$ref":"#/definitions/n"}`)
+		v, err := schema.NewValidatorFromBytesWithOptions(root, schema.CompileOptions{
+			BaseURL: "HTTPS://example.invalid/a/../root.json",
+		})
+		if err != nil {
+			t.Fatalf("unexpected compile error: %v", err)
+		}
+		if r, err := v.Validate(5); err != nil || !r.Valid {
+			t.Fatalf("expected valid, got %v %v", r, err)
+		}
+		// Absent local pointer under normalized BaseURL must not report missing document.
+		_, err = schema.NewValidatorFromBytesWithOptions(
+			[]byte(`{"$ref":"#/definitions/missing"}`),
+			schema.CompileOptions{BaseURL: "HTTPS://example.invalid/a/../root.json"},
+		)
+		assertNoMissingURL(t, err)
+	})
+
+	t.Run("reserved host with port or trailing dot rejected as resource", func(t *testing.T) {
+		for _, u := range []string{
+			"https://json-schema.org:443/draft/2020-12/schema",
+			"https://json-schema.org./draft/2020-12/schema",
+		} {
+			_, err := schema.NewValidatorFromBytesWithOptions(
+				[]byte(`{"type":"string"}`),
+				schema.CompileOptions{
+					BaseURL:   "https://example.invalid/root.json",
+					Resources: []schema.Resource{{URL: u, Bytes: []byte(`{"type":"integer"}`)}},
+				},
+			)
+			assertNoMissingURL(t, err)
+		}
+	})
+
+	t.Run("sensitive query and userinfo redacted from formatted errors", func(t *testing.T) {
+		secretRef := "https://alice:topsecret@example.invalid/defs.json?access_token=SUPERSECRET"
+		_, err := schema.NewValidatorFromBytesWithOptions(
+			[]byte(fmt.Sprintf(`{"$ref":%q}`, secretRef)),
+			schema.CompileOptions{BaseURL: "https://example.invalid/root.json"},
+		)
+		assertMissingURL(t, err, secretRef)
+		if strings.Contains(err.Error(), "SUPERSECRET") || strings.Contains(err.Error(), "topsecret") {
+			t.Fatalf("error text leaked sensitive URI components: %s", err.Error())
+		}
+
+		// Fragment refusal must also redact query/userinfo in Location/Error.
+		_, fragErr := schema.NewValidatorFromBytesWithOptions(
+			[]byte(`{"type":"string"}`),
+			schema.CompileOptions{BaseURL: "https://alice:topsecret@example.invalid/doc.json?token=SUPERSECRET#frag"},
+		)
+		assertNoMissingURL(t, fragErr)
+		if strings.Contains(fragErr.Error(), "SUPERSECRET") || strings.Contains(fragErr.Error(), "topsecret") {
+			t.Fatalf("fragment refusal error leaked sensitive URI components: %s", fragErr.Error())
+		}
+	})
 }
 
 func TestNewValidatorFromBytesWithOptions_RefusalsAndOrderIndependence(t *testing.T) {
