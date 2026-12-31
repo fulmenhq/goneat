@@ -114,8 +114,9 @@ func redactURL(raw string) string {
 }
 
 var (
-	quotedTokenRe = regexp.MustCompile(`"(?:\\.|[^"\\])*"`)
-	urlTokenRe    = regexp.MustCompile(`(?:[A-Za-z][A-Za-z0-9+.-]*:|//)[^\s"<>]+`)
+	quotedTokenRe       = regexp.MustCompile(`"(?:\\.|[^"\\])*"`)
+	singleQuotedTokenRe = regexp.MustCompile(`'(?:\\.|[^'\\])*'`)
+	urlTokenRe          = regexp.MustCompile(`(?:[A-Za-z][A-Za-z0-9+.-]*:|//)[^\s"<>]+`)
 )
 
 func isSchemeAlpha(c byte) bool {
@@ -152,14 +153,21 @@ func redactURLsInText(s string) string {
 	if !strings.ContainsAny(s, ":/") {
 		return s
 	}
-	// First redact Go %q-quoted URI literals as atomic spans so spaces,
-	// escaped quotes, or angle brackets inside a query cannot split the token.
+	// First redact double- and single-quoted URI literals as atomic spans so
+	// spaces, escaped quotes, or angle brackets inside a query cannot split the token.
 	s = quotedTokenRe.ReplaceAllStringFunc(s, func(q string) string {
 		unq, err := strconv.Unquote(q)
 		if err != nil || !looksLikeRedactableURI(unq) {
 			return q
 		}
 		return strconv.Quote(redactURL(unq))
+	})
+	s = singleQuotedTokenRe.ReplaceAllStringFunc(s, func(q string) string {
+		inner := q[1 : len(q)-1]
+		if !looksLikeRedactableURI(inner) {
+			return q
+		}
+		return "'" + redactURL(inner) + "'"
 	})
 	return urlTokenRe.ReplaceAllStringFunc(s, func(tok string) string {
 		if !looksLikeRedactableURI(tok) {
@@ -612,7 +620,7 @@ func (a *admission) compile(ctx *jsonschema.CompilerContext, obj map[string]any)
 		}
 		if bu, err := url.Parse(base); err != nil || bu.Opaque != "" {
 			return a.fail(&AdmissionError{Reason: ReasonUnresolvedRef,
-				Detail: fmt.Sprintf("relative %s \"%s\" cannot be resolved against opaque base \"%s\"", kw, ref, base)})
+				Detail: fmt.Sprintf("relative %s %q cannot be resolved against opaque base %q", kw, redactURL(ref), redactURL(base))})
 		}
 	}
 	embedded := inEmbeddedMetaschema(ctx)

@@ -336,6 +336,33 @@ func TestNewValidatorFromBytesWithOptions_URLNormalizationAndRedaction(t *testin
 			t.Fatalf("nested $id anchor error leaked secret: %s", nestedErr.Error())
 		}
 
+		// Single-quoted metaschema $id error and opaque-base relative $ref error must redact secrets.
+		_, metaErr := schema.NewValidatorFromBytesWithOptions(
+			[]byte(`{
+				"$schema": "https://json-schema.org/draft/2020-12/schema",
+				"$defs": {"n": {"$id": "https://example.invalid/n.json?access_token=SUPER SECRET#x"}}
+			}`),
+			schema.CompileOptions{BaseURL: "https://example.invalid/root.json"},
+		)
+		assertNoMissingURL(t, metaErr)
+		if strings.Contains(metaErr.Error(), "SECRET") {
+			t.Fatalf("single-quoted metaschema $id error leaked secret: %s", metaErr.Error())
+		}
+
+		_, opaqueRelErr := schema.NewValidatorFromBytesWithOptions(
+			[]byte(`{"$id":"urn:example:n","$ref":"leaf.json"}`),
+			schema.CompileOptions{},
+		)
+		assertNoMissingURL(t, opaqueRelErr)
+
+		_, opaqueQueryRefErr := schema.NewValidatorFromBytesWithOptions(
+			[]byte(`{"$id":"urn:example:n?token=BASESECRET","$ref":"leaf.json?access_token=REFSECRET"}`),
+			schema.CompileOptions{},
+		)
+		if opaqueQueryRefErr == nil || strings.Contains(opaqueQueryRefErr.Error(), "BASESECRET") || strings.Contains(opaqueQueryRefErr.Error(), "REFSECRET") {
+			t.Fatalf("opaque-base query ref error leaked secret: %v", opaqueQueryRefErr)
+		}
+
 		// Nonempty fragment refusal with fragment token must redact fragment/query/userinfo.
 		_, fragErr := schema.NewValidatorFromBytesWithOptions(
 			[]byte(`{"type":"string"}`),
