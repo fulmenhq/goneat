@@ -317,6 +317,25 @@ func TestNewValidatorFromBytesWithOptions_URLNormalizationAndRedaction(t *testin
 			}
 		}
 
+		// Nested $id with spaces/angle brackets in query must redact completely in AnchorNotFoundError.
+		_, nestedErr := schema.NewValidatorFromBytesWithOptions(
+			[]byte(`{
+				"$schema": "https://json-schema.org/draft/2020-12/schema",
+				"$defs": {
+					"n": {
+						"$id": "https://example.invalid/n.json?access_token=SUPER SECRET<TAG>",
+						"$ref": "#missingAnchor"
+					}
+				},
+				"$ref": "#/$defs/n"
+			}`),
+			schema.CompileOptions{BaseURL: "https://example.invalid/root.json"},
+		)
+		assertNoMissingURL(t, nestedErr)
+		if strings.Contains(nestedErr.Error(), "SECRET") || strings.Contains(nestedErr.Error(), "TAG") {
+			t.Fatalf("nested $id anchor error leaked secret: %s", nestedErr.Error())
+		}
+
 		// Nonempty fragment refusal with fragment token must redact fragment/query/userinfo.
 		_, fragErr := schema.NewValidatorFromBytesWithOptions(
 			[]byte(`{"type":"string"}`),

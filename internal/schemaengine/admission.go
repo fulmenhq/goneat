@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"reflect"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync/atomic"
 
@@ -112,15 +113,56 @@ func redactURL(raw string) string {
 	return s
 }
 
-var urlTokenRe = regexp.MustCompile(`(?:[A-Za-z][A-Za-z0-9+.-]*:|//)[^\s"<>]+`)
+var (
+	quotedTokenRe = regexp.MustCompile(`"(?:\\.|[^"\\])*"`)
+	urlTokenRe    = regexp.MustCompile(`(?:[A-Za-z][A-Za-z0-9+.-]*:|//)[^\s"<>]+`)
+)
+
+func isSchemeAlpha(c byte) bool {
+	return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+}
+
+func isSchemeChar(c byte) bool {
+	return isSchemeAlpha(c) || (c >= '0' && c <= '9') || c == '+' || c == '-' || c == '.'
+}
+
+func looksLikeRedactableURI(s string) bool {
+	if strings.Contains(s, "://") || strings.HasPrefix(s, "//") {
+		return true
+	}
+	if !strings.ContainsAny(s, "?#") {
+		return false
+	}
+	colon := strings.IndexByte(s, ':')
+	if colon <= 0 {
+		return false
+	}
+	for i := 0; i < colon; i++ {
+		if i == 0 && !isSchemeAlpha(s[i]) {
+			return false
+		}
+		if !isSchemeChar(s[i]) {
+			return false
+		}
+	}
+	return true
+}
 
 func redactURLsInText(s string) string {
 	if !strings.ContainsAny(s, ":/") {
 		return s
 	}
+	// First redact Go %q-quoted URI literals as atomic spans so spaces,
+	// escaped quotes, or angle brackets inside a query cannot split the token.
+	s = quotedTokenRe.ReplaceAllStringFunc(s, func(q string) string {
+		unq, err := strconv.Unquote(q)
+		if err != nil || !looksLikeRedactableURI(unq) {
+			return q
+		}
+		return strconv.Quote(redactURL(unq))
+	})
 	return urlTokenRe.ReplaceAllStringFunc(s, func(tok string) string {
-		if !strings.Contains(tok, "://") && !strings.HasPrefix(tok, "//") &&
-			!strings.ContainsAny(tok, "?#") {
+		if !looksLikeRedactableURI(tok) {
 			return tok
 		}
 		return redactURL(tok)
